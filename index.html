@@ -809,7 +809,7 @@ const DB_PATH = 'partnerTexter';
 // it publishes the new build string. Older sessions listening to the
 // same path will then show an "Update available" banner.
 // ═══════════════════════════════════════════════════════════════
-const BUILD = 'v2026.12.04-3';
+const BUILD = 'v2026.12.04-4';
 const BUILD_DB_PATH = DB_PATH + '/currentBuild';
 
 // ═══════════════════════════════════════════════════════════════
@@ -819,6 +819,9 @@ const BUILD_DB_PATH = DB_PATH + '/currentBuild';
 // which marks those requests "Done" in the Request-a-change list.
 // ═══════════════════════════════════════════════════════════════
 const CHANGELOG = [
+  { build: 'v2026.12.04-4', date: '2026-12-04', req: [], items: [
+    'Fixed: tapping a name in the "Pairing … with" list now pairs them. Before, nothing happened when you tapped.',
+  ]},
   { build: 'v2026.12.04-3', date: '2026-12-04', req: [], items: [
     '"What\'s new" now lists every change since the version you were last using. This time it shows everything from the past week so nobody misses today\'s updates.',
     'Change requests now go to Kelly for approval before they\'re built.',
@@ -3303,7 +3306,7 @@ function openPartnerPicker(personId) {
   const rowHtml = (value, label, extra, selected) => {
     const bg = selected ? '#dcfce7' : 'transparent';
     const chk = selected ? '<span style="color:#15803d;font-weight:700;">✓ </span>' : '';
-    return `<button onclick="pickPartner(${personId}, ${JSON.stringify(value)})"
+    return `<button type="button" data-pick-value="${esc(String(value))}" onclick="pickPartner(${personId}, this.dataset.pickValue)"
                     style="width:100%;text-align:left;padding:0.7rem 1rem;border:none;background:${bg};cursor:pointer;display:flex;align-items:center;gap:0.5rem;border-bottom:1px solid #f1f5f9;font-size:0.95rem;"
                     onmouseover="this.style.background='${selected ? '#bbf7d0' : '#f1f5f9'}';"
                     onmouseout="this.style.background='${bg}';">

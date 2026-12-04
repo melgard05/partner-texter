@@ -75,8 +75,22 @@ const check = (ok, msg) => { if (!ok) failures.push(msg); console.log((ok ? '  â
   await page.evaluate(() => openPartnerPicker(3));
   const pickerHeader = await page.textContent('#partner-picker-modal');
   check(pickerHeader.includes('Cara Test'), 'partner picker shows the person\'s name in its header');
-  await page.evaluate(() => pickPartner(3, String(ALONE)));
-  check(await page.evaluate(() => state.pairs[3] === ALONE), 'picking Alone sets the pair');
+  // Tap real buttons in the list, the way a dispatcher does.
+  await page.click('#partner-picker-modal button[data-pick-value="1"]');
+  check(await page.evaluate(() => state.pairs[3] === 1 && state.pairs[1] === 3), 'tapping a name in the list pairs them');
+  check(!(await page.isVisible('#partner-picker-modal')), 'list closes after tapping a name');
+  check(await page.evaluate(() => state.pairs[2] === undefined), 'the person\'s old partner is left unpaired');
+  await page.evaluate(() => openPartnerPicker(3));
+  await page.click('#partner-picker-modal button[data-pick-value="' + await page.evaluate(() => ALONE) + '"]');
+  check(await page.evaluate(() => state.pairs[3] === ALONE), 'tapping Alone sets them alone');
+  await page.evaluate(() => openPartnerPicker(3));
+  await page.click('#partner-picker-modal button[data-pick-value=""]');
+  check(await page.evaluate(() => !state.pairs[3]), 'tapping unpaired clears the pair');
+  await page.evaluate(() => { state.pairs = { 1: 2, 2: 1 }; renderPairs(); });
+  await page.click('.pair-card button[onclick^="openPartnerPicker(3)"]');
+  check(await page.isVisible('#partner-picker-modal'), 'tapping the partner button on a card opens the list');
+  await page.click('#partner-picker-modal button[data-pick-value="2"]');
+  check(await page.evaluate(() => state.pairs[3] === 2 && state.pairs[2] === 3 && !state.pairs[1]), 'picking someone already paired moves them and frees their old partner');
 
   console.log('Change requests');
   await page.evaluate(() => toggleChangeRequests(true));
