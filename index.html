@@ -70,6 +70,7 @@
     .form-group { flex: 1; min-width: 140px; }
     label { display: block; font-size: 0.8rem; font-weight: 500; color: var(--muted); margin-bottom: 0.3rem; }
     input, select, textarea { width: 100%; padding: 0.5rem 0.75rem; border: 1px solid var(--border); border-radius: 7px; font-size: 0.9rem; background: var(--bg); color: var(--text); transition: border-color 0.15s; font-family: inherit; }
+    input[type="checkbox"], input[type="radio"] { width: auto; padding: 0; flex: none; }
     input:focus, select:focus, textarea:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px rgba(79,70,229,0.1); }
     textarea { resize: vertical; min-height: 110px; }
 
@@ -257,7 +258,7 @@
   <div style="display:flex;gap:0.5rem;flex-wrap:wrap;align-items:center;">
     <span id="build-badge" title="Build version — check this matches on everyone's device after an update"
           style="font-size:0.72rem;padding:0.2rem 0.55rem;border-radius:999px;background:rgba(255,255,255,0.12);color:rgba(255,255,255,0.85);font-family:monospace;font-weight:600;letter-spacing:0.03em;cursor:help;"
-          onclick="alert('Build: ' + BUILD + '\\n\\nIf anyone shows a different build, have them hard-refresh: Ctrl+Shift+R (or Cmd+Shift+R on Mac).')"></span>
+          onclick="openWhatsNew(true)"></span>
     <span class="sync-badge sync-connecting" id="sync-badge">⟳ Connecting…</span>
     <button class="btn btn-outline" style="background:rgba(255,255,255,0.12);color:#fff;border-color:rgba(255,255,255,0.3);" onclick="exportConfig()">📤 Export</button>
     <label class="btn btn-outline" style="background:rgba(255,255,255,0.12);color:#fff;border-color:rgba(255,255,255,0.3);cursor:pointer;">
@@ -271,10 +272,34 @@
   <span class="dispatcher-label">DISPATCHER:</span>
   <div class="dispatcher-pills" id="dispatcher-pills"></div>
   <button class="dispatcher-pill edit-btn" onclick="resetPairings()">🔄 Reset Pairings</button>
-  <button class="dispatcher-pill edit-btn" onclick="switchTab('settings', document.querySelectorAll('.tab-btn')[4])">✏️ Edit</button>
+  <button class="dispatcher-pill edit-btn" onclick="switchTab('settings', document.querySelector('.tab-btn[onclick*=&quot;settings&quot;]'))">✏️ Edit</button>
 </div>
 
 <div class="container">
+
+  <!-- ══════════════ CHANGE REQUESTS ══════════════ -->
+  <div id="cr-panel" style="background:#eef2ff;border:1px solid #c7d2fe;border-radius:8px;margin-bottom:0.9rem;">
+    <button onclick="toggleChangeRequests()" style="width:100%;display:flex;align-items:center;gap:0.5rem;padding:0.55rem 0.85rem;background:none;border:none;cursor:pointer;text-align:left;font-size:0.92rem;color:#3730a3;">
+      <span>💡</span>
+      <strong style="flex:1;">Request a change to this app</strong>
+      <span id="cr-summary" style="font-size:0.78rem;color:#4338ca;"></span>
+      <span id="cr-caret" style="font-size:0.8rem;">▾</span>
+    </button>
+    <div id="cr-body" class="hidden" style="padding:0 0.85rem 0.8rem;">
+      <textarea id="cr-text" rows="3" placeholder="Describe the change you want — e.g. &quot;Add a Saturday option to the route days&quot;"
+                style="width:100%;font-size:0.92rem;padding:0.5rem;border:1px solid #c7d2fe;border-radius:6px;resize:vertical;background:#fff;"></textarea>
+      <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;margin-top:0.4rem;">
+        <label style="font-size:0.8rem;color:#4338ca;">From:</label>
+        <input type="text" id="cr-by" placeholder="Your name" style="width:9rem;font-size:0.85rem;padding:0.3rem 0.5rem;border:1px solid #c7d2fe;border-radius:4px;" />
+        <button class="btn btn-primary btn-sm" onclick="submitChangeRequest()">📨 Send Request</button>
+        <span id="cr-status" style="font-size:0.8rem;color:#4338ca;"></span>
+      </div>
+      <p style="font-size:0.75rem;color:#6366f1;margin:0.4rem 0 0.6rem;">
+        Requests are emailed to Kelly. Claude checks for new ones several times a day, builds and tests the change, and publishes it — you'll see it in "What's new" after refreshing.
+      </p>
+      <div id="cr-list"></div>
+    </div>
+  </div>
 
   <div class="tabs">
     <button class="tab-btn active" onclick="switchTab('people', this)">👥 People</button>
@@ -727,6 +752,7 @@
       <div style="display:flex;align-items:center;gap:0.75rem;flex-wrap:wrap;">
         <span style="font-family:monospace;font-size:1.05rem;font-weight:700;background:#f1f5f9;padding:0.35rem 0.75rem;border-radius:6px;border:1px solid #cbd5e1;" id="settings-build-version"></span>
         <button class="btn btn-outline btn-sm" onclick="navigator.clipboard?.writeText(BUILD).then(() => alert('Copied: ' + BUILD))">📋 Copy</button>
+        <button class="btn btn-outline btn-sm" onclick="openWhatsNew(true)">🆕 What's new</button>
         <span style="font-size:0.78rem;color:var(--muted);">Loaded at <span id="settings-load-time"></span></span>
       </div>
     </div>
@@ -783,8 +809,45 @@ const DB_PATH = 'partnerTexter';
 // it publishes the new build string. Older sessions listening to the
 // same path will then show an "Update available" banner.
 // ═══════════════════════════════════════════════════════════════
-const BUILD = 'v2026.12.04-1';
+const BUILD = 'v2026.12.04-2';
 const BUILD_DB_PATH = DB_PATH + '/currentBuild';
+
+// ═══════════════════════════════════════════════════════════════
+// CHANGELOG — newest first. Every release adds an entry at the TOP with the
+// same build string as BUILD. Items are plain-language lines shown in the
+// "What's new" popup. `req` lists change-request ids this build completed,
+// which marks those requests "Done" in the Request-a-change list.
+// ═══════════════════════════════════════════════════════════════
+const CHANGELOG = [
+  { build: 'v2026.12.04-2', date: '2026-12-04', req: [], items: [
+    'Friday after 7 AM (and all weekend), the Pairs tab shows Monday\'s routes. Sends, the pairings email and history made on a Friday are dated for Monday.',
+    'New "Request a change" bar at the top: type a change, it\'s emailed to Kelly and Claude builds, tests and publishes it.',
+    'This "What\'s new" popup appears once after each update. Tap the build number any time to see it again.',
+    'Fixed the "Show off-week routes" and "Show all days\' routes" checkboxes, which were stretched out of shape.',
+    'The ✏️ Edit button in the dispatcher bar now highlights the Settings tab.',
+  ]},
+  { build: 'v2026.12.04-1', date: '2026-12-04', req: [], items: [
+    'Choosing a partner opens a list with the person\'s name pinned at the top while you scroll.',
+    'Routes can be set to the days they run. The Pairs tab shows only that day\'s routes (today before 7 AM, the next work day after), with a "Show all days\' routes" override.',
+  ]},
+  { build: 'v2026.10.01-3', date: '2026-10-01', req: [], items: [
+    'Change Log notes box on the Pairs tab, saved with every history snapshot.',
+    'Re-pairing someone now clears their old truck, route and note, so route limits stay accurate.',
+  ]},
+  { build: 'v2026.10.01-2', date: '2026-10-01', req: [], items: [
+    'Orange banner when a newer version is published, with a Refresh Now button.',
+  ]},
+  { build: 'v2026.10.01-1', date: '2026-10-01', req: [], items: [
+    'Build number shown in the header and in Settings.',
+  ]},
+];
+
+// Notes the change-request worker leaves for requests it could not finish
+// (a question, or why it was not built). Keyed by request id.
+const REQUEST_NOTES = {};
+
+const CHANGE_REQUEST_EMAIL = 'kelly@stevessanitation.com';
+const CR_DB_PATH = DB_PATH + '/changeRequests';
 
 // Parse "v2026.10.01-1" → { year, month, day, build } — null if malformed.
 function parseBuild(s) {
@@ -966,6 +1029,209 @@ function publishBuildIfNewer() {
 }
 
 // ═══════════════════════════════════════════════════════════════
+// WHAT'S NEW POPUP
+// Shown once per device after an update (remembers the last build seen in
+// localStorage). Tapping the build badge opens the full list any time.
+// ═══════════════════════════════════════════════════════════════
+const WHATS_NEW_KEY = 'pt_lastSeenBuild';
+
+function readLastSeenBuild() {
+  try { return localStorage.getItem(WHATS_NEW_KEY); } catch (e) { return null; }
+}
+function writeLastSeenBuild(b) {
+  try { localStorage.setItem(WHATS_NEW_KEY, b); } catch (e) {}
+}
+
+// Entries to show automatically: everything newer than the last build this
+// device saw (at most 5). A device that has never recorded one sees just the
+// current build's entry.
+function getUnseenChangelog(lastSeen) {
+  if (!lastSeen) return CHANGELOG.filter(e => e.build === BUILD).slice(0, 1);
+  return CHANGELOG.filter(e => isBuildNewer(e.build, lastSeen)).slice(0, 5);
+}
+
+function maybeShowWhatsNew() {
+  const lastSeen = readLastSeenBuild();
+  if (lastSeen === BUILD) return;
+  const entries = getUnseenChangelog(lastSeen);
+  if (!entries.length) { writeLastSeenBuild(BUILD); return; }
+  renderWhatsNew(entries, false);
+}
+
+function openWhatsNew(showAll) {
+  renderWhatsNew(showAll ? CHANGELOG : getUnseenChangelog(readLastSeenBuild()), !!showAll);
+}
+
+function renderWhatsNew(entries, isHistory) {
+  let modal = document.getElementById('whats-new-modal');
+  if (!modal) {
+    modal = document.createElement('div');
+    modal.id = 'whats-new-modal';
+    modal.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.5);display:flex;align-items:center;justify-content:center;z-index:10000;padding:1rem;';
+    modal.onclick = (e) => { if (e.target === modal) closeWhatsNew(); };
+    document.body.appendChild(modal);
+  }
+  const fmtDate = (s) => { const d = parseLocalDate(s); return d ? d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : ''; };
+  const body = entries.map(e => `
+    <div style="padding:0.7rem 0;border-bottom:1px solid #f1f5f9;">
+      <div style="display:flex;justify-content:space-between;align-items:baseline;gap:0.5rem;margin-bottom:0.3rem;">
+        <code style="font-weight:700;color:#3730a3;">${esc(e.build)}</code>
+        <span style="font-size:0.78rem;color:var(--muted);">${esc(fmtDate(e.date))}${e.build === BUILD ? ' · your version' : ''}</span>
+      </div>
+      <ul style="margin:0;padding-left:1.2rem;font-size:0.9rem;line-height:1.5;">
+        ${(e.items || []).map(i => `<li>${esc(i)}</li>`).join('')}
+      </ul>
+    </div>`).join('') || '<div style="padding:1rem 0;color:var(--muted);">No release notes for this build.</div>';
+  modal.innerHTML = `
+    <div style="background:#fff;border-radius:10px;max-width:520px;width:100%;max-height:85vh;display:flex;flex-direction:column;box-shadow:0 10px 40px rgba(0,0,0,0.3);overflow:hidden;">
+      <div style="background:#3730a3;color:#fff;padding:0.9rem 1.1rem;display:flex;align-items:center;justify-content:space-between;">
+        <div>
+          <div style="font-size:1.1rem;font-weight:700;">🆕 ${isHistory ? 'Release notes' : 'What\'s new'}</div>
+          <div style="font-size:0.78rem;opacity:0.85;">Build ${esc(BUILD)}</div>
+        </div>
+        <button onclick="closeWhatsNew()" style="background:rgba(255,255,255,0.15);border:none;color:#fff;font-size:1.1rem;width:2rem;height:2rem;border-radius:4px;cursor:pointer;">✕</button>
+      </div>
+      <div style="overflow-y:auto;padding:0 1.1rem;">${body}</div>
+      <div style="padding:0.75rem 1.1rem;text-align:right;border-top:1px solid #e2e8f0;">
+        <button class="btn btn-primary btn-sm" onclick="closeWhatsNew()">Got it</button>
+      </div>
+    </div>`;
+  modal.style.display = 'flex';
+}
+
+function closeWhatsNew() {
+  const m = document.getElementById('whats-new-modal');
+  if (m) m.style.display = 'none';
+  writeLastSeenBuild(BUILD);
+}
+
+// ═══════════════════════════════════════════════════════════════
+// CHANGE REQUESTS
+// Saved under partnerTexter/changeRequests and emailed to Kelly. A scheduled
+// Claude task reads the emails, builds + tests + publishes the change, and
+// lists the request id in that build's CHANGELOG `req` — which is how this
+// list knows a request is done (the worker can't write to Firebase).
+// ═══════════════════════════════════════════════════════════════
+let changeRequests = {};
+
+function toggleChangeRequests(forceOpen) {
+  const body = document.getElementById('cr-body');
+  const caret = document.getElementById('cr-caret');
+  if (!body) return;
+  const open = forceOpen === true ? true : body.classList.contains('hidden');
+  body.classList.toggle('hidden', !open);
+  if (caret) caret.textContent = open ? '▴' : '▾';
+  if (open) {
+    const by = document.getElementById('cr-by');
+    if (by && !by.value) by.value = state.activeDispatcher || '';
+    renderChangeRequests();
+  }
+}
+
+function findChangelogForRequest(id) {
+  return CHANGELOG.find(e => (e.req || []).includes(id)) || null;
+}
+
+function getRequestStatus(r) {
+  const done = findChangelogForRequest(r.id);
+  if (done) return { kind: 'done', label: '✅ Done in ' + done.build, color: '#15803d', bg: '#dcfce7' };
+  if (REQUEST_NOTES[r.id]) return { kind: 'note', label: '❓ ' + REQUEST_NOTES[r.id], color: '#92400e', bg: '#fef3c7' };
+  return { kind: 'waiting', label: '⏳ Waiting to be built', color: '#4338ca', bg: '#e0e7ff' };
+}
+
+function renderChangeRequests() {
+  const list = document.getElementById('cr-list');
+  const summary = document.getElementById('cr-summary');
+  const all = Object.values(changeRequests || {}).filter(r => r && r.id).sort((a, b) => (b.at || 0) - (a.at || 0));
+  const waiting = all.filter(r => getRequestStatus(r).kind !== 'done').length;
+  if (summary) summary.textContent = waiting ? waiting + ' open' : '';
+  if (!list) return;
+  if (!all.length) { list.innerHTML = '<div style="font-size:0.8rem;color:#6366f1;">No requests yet.</div>'; return; }
+  list.innerHTML = all.slice(0, 15).map(r => {
+    const st = getRequestStatus(r);
+    const when = r.at ? new Date(r.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '';
+    return `
+      <div style="background:#fff;border:1px solid #e0e7ff;border-radius:6px;padding:0.45rem 0.6rem;margin-bottom:0.35rem;font-size:0.85rem;">
+        <div style="display:flex;gap:0.5rem;align-items:flex-start;">
+          <div style="flex:1;white-space:pre-wrap;">${esc(r.text || '')}</div>
+          ${st.kind !== 'done' ? `<button onclick="deleteChangeRequest('${esc(r.id)}')" title="Remove this request" style="background:none;border:none;color:#94a3b8;cursor:pointer;font-size:0.9rem;">✕</button>` : ''}
+        </div>
+        <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;margin-top:0.25rem;font-size:0.74rem;color:var(--muted);">
+          <span style="background:${st.bg};color:${st.color};padding:0.05rem 0.4rem;border-radius:3px;">${esc(st.label)}</span>
+          <span>${esc(r.by || '')}${r.by ? ' · ' : ''}${esc(when)} · ${esc(r.id)}</span>
+        </div>
+      </div>`;
+  }).join('');
+}
+
+function newRequestId() {
+  return 'r' + Date.now().toString(36).slice(-6);
+}
+
+function buildChangeRequestEmail(r) {
+  const firstWords = r.text.replace(/\s+/g, ' ').slice(0, 60) + (r.text.length > 60 ? '…' : '');
+  return {
+    to: CHANGE_REQUEST_EMAIL,
+    subject: `Partner Texter request (${r.id}): ${firstWords}`,
+    body: `${r.text}\n\n—\nRequested by: ${r.by || 'unknown'}\nBuild ${r.build} · request id ${r.id}\nSent from Partner Texter`,
+  };
+}
+
+async function submitChangeRequest() {
+  const ta = document.getElementById('cr-text');
+  const byEl = document.getElementById('cr-by');
+  const status = document.getElementById('cr-status');
+  const text = (ta?.value || '').trim();
+  if (!text) { alert('Type the change you want first.'); ta?.focus(); return; }
+  const r = { id: newRequestId(), text, by: (byEl?.value || '').trim(), at: Date.now(), build: BUILD };
+
+  changeRequests[r.id] = r;
+  db.ref(CR_DB_PATH + '/' + r.id).set(r).catch(e => console.error('Change request save failed:', e));
+  renderChangeRequests();
+
+  const mail = buildChangeRequestEmail(r);
+  const webhookUrl = state.settings?.zapierEmailUrl;
+  if (webhookUrl) {
+    if (status) status.textContent = 'Sending…';
+    try {
+      await fetch(webhookUrl, {
+        method: 'POST', mode: 'no-cors',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ to: mail.to, subject: mail.subject, body: mail.body }).toString(),
+      });
+      if (status) status.textContent = '✅ Sent to Kelly (' + r.id + ')';
+    } catch (e) {
+      console.error('Change request email failed:', e);
+      openMailCompose(mail);
+      if (status) status.textContent = 'Direct send failed — press Send in the email that opened.';
+    }
+  } else {
+    // No direct-send webhook configured: open a ready-to-send email.
+    openMailCompose(mail);
+    if (status) status.textContent = 'Press Send in the email that opened (' + r.id + ').';
+  }
+  if (ta) ta.value = '';
+}
+
+// Open a prefilled email: native mail app on phones, Gmail compose on desktop.
+function openMailCompose({ to, subject, body }) {
+  const mailto = 'mailto:' + encodeURIComponent(to) + '?subject=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(body);
+  if (isMobileDevice()) { window.location.href = mailto; return; }
+  const gmail = 'https://mail.google.com/mail/?view=cm&fs=1&to=' + encodeURIComponent(to)
+              + '&su=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(body);
+  if (!window.open(gmail, '_blank')) window.location.href = mailto;
+}
+
+function deleteChangeRequest(id) {
+  const r = changeRequests[id];
+  if (!r) return;
+  if (!confirm('Remove this request from the list?\n\n"' + (r.text || '').slice(0, 120) + '"\n\nIf it was already emailed, Claude may still build it — reply to that email to cancel.')) return;
+  delete changeRequests[id];
+  db.ref(CR_DB_PATH + '/' + id).remove().catch(e => console.error('Change request delete failed:', e));
+  renderChangeRequests();
+}
+
+// ═══════════════════════════════════════════════════════════════
 // MIGRATION
 // ═══════════════════════════════════════════════════════════════
 function migrateState(s) {
@@ -1117,19 +1383,49 @@ function renderAll() {
 }
 
 // ═══════════════════════════════════════════════════════════════
-// HELPER: get tomorrow's date string
+// WORK-DAY HELPERS
+// The crew works Monday–Friday. Saturdays and Sundays are skipped, so a
+// Friday send is for Monday and a Friday-afternoon pairing view shows Monday.
 // ═══════════════════════════════════════════════════════════════
-function getTomorrowDateStr() {
-  const tomorrow = new Date();
-  tomorrow.setDate(tomorrow.getDate() + 1);
-  return tomorrow.toLocaleDateString('en-US', { weekday:'long', year:'numeric', month:'long', day:'numeric' });
+function isWeekendDate(d) { const w = d.getDay(); return w === 0 || w === 6; }
+
+function skipWeekend(d) {
+  while (isWeekendDate(d)) d.setDate(d.getDate() + 1);
+  return d;
 }
 
-// ISO format for storage / history keys
+// The next work day after today (tomorrow, or Monday when today is Fri/Sat/Sun).
+// Used for sends, the pairings email and history snapshots.
+function getNextWorkDate(now) {
+  const d = new Date(now || new Date());
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() + 1);
+  return skipWeekend(d);
+}
+
+// The work day the Pairs tab should show routes for.
+// Before 7 AM: today (morning call-in revisions). From 7 AM: the next work day.
+// Either way a Saturday or Sunday rolls forward to Monday, so Friday after 7 AM shows Monday.
+function getTargetWorkDate(now) {
+  const n = new Date(now || new Date());
+  const d = new Date(n);
+  d.setHours(0, 0, 0, 0);
+  if (n.getHours() >= 7) d.setDate(d.getDate() + 1);
+  return skipWeekend(d);
+}
+
+function toISODate(d) {
+  return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
+}
+
+// Long label for the next work day, e.g. "Monday, December 7, 2026" (used in the pairings email)
+function getTomorrowDateStr() {
+  return getNextWorkDate().toLocaleDateString('en-US', { weekday:'long', year:'numeric', month:'long', day:'numeric' });
+}
+
+// ISO date of the next work day, for storage / history keys
 function getTomorrowISO() {
-  const t = new Date();
-  t.setDate(t.getDate() + 1);
-  return t.getFullYear() + '-' + String(t.getMonth()+1).padStart(2,'0') + '-' + String(t.getDate()).padStart(2,'0');
+  return toISODate(getNextWorkDate());
 }
 
 // Parse "YYYY-MM-DD" → Date at local midnight (not UTC; avoids day-shift)
@@ -1149,17 +1445,14 @@ function formatMondayLabel(input) {
 
 // ═══════════════════════════════════════════════════════════════
 // BIWEEKLY ROUTE LOGIC
-// "Current week" is defined as the Mon–Sun week that TOMORROW falls in,
-// so on Sunday you see next Monday's week (which is what Kelly wants).
+// "Current week" is the Mon–Sun week of the target work day, so Friday after
+// 7 AM (and all weekend) already shows next week's biweekly routes.
 // ═══════════════════════════════════════════════════════════════
-function getCurrentWeekMonday() {
-  const tomorrow = new Date();
-  tomorrow.setDate(tomorrow.getDate() + 1);
-  tomorrow.setHours(0, 0, 0, 0);
-  const dayOfWeek = tomorrow.getDay();         // 0=Sun, 1=Mon, ..., 6=Sat
-  const daysFromMonday = (dayOfWeek + 6) % 7;  // Mon=0, Tue=1, ..., Sun=6
-  const monday = new Date(tomorrow);
-  monday.setDate(tomorrow.getDate() - daysFromMonday);
+function getCurrentWeekMonday(now) {
+  const target = getTargetWorkDate(now);
+  const daysFromMonday = (target.getDay() + 6) % 7;  // Mon=0, Tue=1, ..., Sun=6
+  const monday = new Date(target);
+  monday.setDate(target.getDate() - daysFromMonday);
   return monday;
 }
 
@@ -1209,18 +1502,18 @@ function toggleOverrideRouteDay(checked) {
 }
 
 // Which day of the week should the route list show?
-// Before 7 AM local time: today  (Kelly is handling a morning revision — "Shawn called in at 4 AM").
-// After 7 AM local time:  tomorrow (Kelly is planning the next day's work).
-// Returns { dow: 0..6, label: "Friday", isTomorrow: bool }.
-function getTargetRouteDay() {
-  const now = new Date();
-  const hour = now.getHours();
-  const target = new Date(now);
-  const isTomorrow = hour >= 7;
-  if (isTomorrow) target.setDate(now.getDate() + 1);
+// Before 7 AM: today (morning call-in revision). From 7 AM: the next work day.
+// Weekends roll forward to Monday, so Friday after 7 AM shows Monday's routes.
+// Returns { dow: 0..6, label: "Monday", when: "today" | "tomorrow" | "next work day", isTomorrow }.
+function getTargetRouteDay(now) {
+  const n = new Date(now || new Date());
+  const target = getTargetWorkDate(n);
+  const today = new Date(n); today.setHours(0, 0, 0, 0);
+  const daysAhead = Math.round((target - today) / 86400000);
   const dow = target.getDay();
   const label = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'][dow];
-  return { dow, label, isTomorrow };
+  const when = daysAhead === 0 ? 'today' : daysAhead === 1 ? 'tomorrow' : 'next work day';
+  return { dow, label, when, isTomorrow: daysAhead > 0, date: target };
 }
 
 // True if a route is scheduled to run on the given day-of-week (0=Sun..6=Sat).
@@ -2356,11 +2649,8 @@ function saveHistoryRevision() {
   // Which work day are we revising?
   let forDate = getMostRecentSnapshotDate();
   if (!forDate) {
-    // No prior snapshot — this is probably the first use. Default to today.
-    forDate = getTomorrowISO().replace(/^(\d{4}-\d{2}-\d{2})$/, (m) => {
-      const t = new Date(); return t.getFullYear() + '-' + String(t.getMonth()+1).padStart(2,'0') + '-' + String(t.getDate()).padStart(2,'0');
-    });
-    forDate = (() => { const t = new Date(); return t.getFullYear() + '-' + String(t.getMonth()+1).padStart(2,'0') + '-' + String(t.getDate()).padStart(2,'0'); })();
+    // No prior snapshot — default to the work day the Pairs tab is showing.
+    forDate = toISODate(getTargetWorkDate());
   }
 
   const dow = getDayOfWeek(forDate);
@@ -3084,7 +3374,7 @@ function renderPairs() {
       : 'week of ' + formatMondayLabel(m);
     const dayPart = overrideRouteDay
       ? '⚠ all days'
-      : td.label + (td.isTomorrow ? '\'s (tomorrow)' : '\'s (today)');
+      : td.label + '\'s (' + td.when + ')';
     weekLabel.textContent = 'Showing ' + dayPart + ' routes · ' + weekPart;
   }
   const overrideBox = document.getElementById('override-route-week');
@@ -3673,6 +3963,7 @@ function init() {
       if (!_initialized) {
         document.getElementById('loading-overlay').classList.add('hidden');
         _initialized = true;
+        maybeShowWhatsNew();
       }
       setSyncBadge('live');
       renderAll();
@@ -3684,8 +3975,18 @@ function init() {
         document.getElementById('loading-overlay').classList.add('hidden');
         _initialized = true;
         renderAll();
+        maybeShowWhatsNew();
       }
     }
+  );
+
+  // Change requests — shared list so everyone sees what's been asked for
+  db.ref(CR_DB_PATH).on('value',
+    snapshot => {
+      changeRequests = snapshot.val() || {};
+      renderChangeRequests();
+    },
+    error => console.warn('Change request sync error:', error)
   );
 
   // Listen for history changes — separate path so it doesn't slow main state sync

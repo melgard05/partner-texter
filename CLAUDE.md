@@ -1,0 +1,24 @@
+# Partner Texter
+
+Kelly Melgard's (he/him) app for Steve's Sanitation: pairs crew members each day and texts them their partner, truck and route through a Zapier webhook. Dispatchers are Kelly and Casey. Live at https://melgard05.github.io/partner-texter/ (GitHub Pages from `main`).
+
+## Layout
+- `index.html` is the whole app: HTML, CSS and JS in one file. Firebase (Realtime Database, project `daily-assignments`, path `partnerTexter`) is embedded inline because Kelly's work firewall blocks every CDN. Never add external `<script>` or stylesheet links.
+- `sw.js`, `manifest.json`, icons: the PWA shell. Leave them alone unless a request is about them.
+- `tests/smoke.js`: headless-browser test. Firebase is blocked in tests; the test injects sample data.
+
+## Release checklist (every change)
+1. Make the change in `index.html`. Saved data shape changes go through `migrateState()` with the next `s._v` number; never drop existing data.
+2. Bump `const BUILD` — format `vYYYY.MM.DD-N` (date in America/Chicago; N = build number of that day, starting at 1).
+3. Add an entry at the TOP of `CHANGELOG` with the same build string, today's date, plain-language `items` (written for dispatchers, no code terms) and `req: [...]` listing any change-request ids it completes. A request id in `req` is what marks it "Done" in the app.
+4. If a request can't be built, add `REQUEST_NOTES['<id>'] = '<short question or reason>'` instead (still bump BUILD and add a CHANGELOG entry saying the note was added).
+5. Add checks for the new behavior to `tests/smoke.js`, then run `TZ=America/Chicago node tests/smoke.js` from the repo root. It must print "All checks passed". Also open the changed screen in Playwright and look at a screenshot.
+6. Commit to `main` and push. Pages publishes in a minute or two; the app's update banner tells open sessions to refresh, and the What's New popup shows the CHANGELOG entry.
+
+## Don't change without Kelly saying so explicitly
+Firebase config, Zapier webhook URLs, dispatcher names/phones, email recipients, the default message template, or anything that deletes saved people, pairings or history.
+
+## Behavior notes
+- Work days are Mon–Fri. Pairs tab target day: before 7 AM = today, from 7 AM = next work day; weekends roll to Monday (`getTargetWorkDate`). Sends/email/history use the next work day (`getNextWorkDate`).
+- Max 2 people per route. Biweekly routes use anchor Mondays (`state.routeAnchors`); run days in `state.routeDays`.
+- Change requests: saved under `partnerTexter/changeRequests`, emailed to kelly@stevessanitation.com with subject `Partner Texter request (<id>): …`.
