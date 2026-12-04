@@ -372,9 +372,15 @@
         <select id="pairs-route-filter" onchange="onPairsRouteFilter()">
           <option value="">All Routes</option>
         </select>
-        <label style="display:flex;align-items:center;gap:0.3rem;font-size:0.85rem;margin-left:auto;cursor:pointer;" title="Bypass biweekly filtering — show all routes, even off-week ones">
+      </div>
+      <div style="display:flex;gap:1rem;flex-wrap:wrap;margin-bottom:0.5rem;font-size:0.85rem;">
+        <label style="display:flex;align-items:center;gap:0.3rem;cursor:pointer;" title="Bypass biweekly filtering — show all routes, even off-week ones">
           <input type="checkbox" id="override-route-week" onchange="toggleOverrideRouteWeek(this.checked)" />
           Show off-week routes
+        </label>
+        <label style="display:flex;align-items:center;gap:0.3rem;cursor:pointer;" title="Bypass day-of-week filtering — show routes for every day, not just the target day">
+          <input type="checkbox" id="override-route-day" onchange="toggleOverrideRouteDay(this.checked)" />
+          Show all days' routes
         </label>
       </div>
       <div id="pairs-week-label" style="font-size:0.8rem;color:var(--muted);margin-bottom:0.5rem;"></div>
@@ -777,7 +783,7 @@ const DB_PATH = 'partnerTexter';
 // it publishes the new build string. Older sessions listening to the
 // same path will then show an "Update available" banner.
 // ═══════════════════════════════════════════════════════════════
-const BUILD = 'v2026.10.01-3';
+const BUILD = 'v2026.12.04-1';
 const BUILD_DB_PATH = DB_PATH + '/currentBuild';
 
 // Parse "v2026.10.01-1" → { year, month, day, build } — null if malformed.
@@ -976,6 +982,7 @@ function migrateState(s) {
   if (!s.routes)           s.routes           = [];
   if (!s.trucks)           s.trucks           = [];
   if (!s.routeAnchors)     s.routeAnchors     = {};
+  if (!s.routeDays)        s.routeDays        = {};  // { routeName: [0..6] }  0=Sun..6=Sat; empty = every day
   if (typeof s.changeLog !== 'string') s.changeLog = '';
   if (Array.isArray(s.people)) s.people.forEach(p => { if (!('route' in p)) p.route = ''; });
   if (!s._v || s._v < 3) {
@@ -1028,6 +1035,27 @@ function migrateState(s) {
       if (!s.routeAnchors[name])    s.routeAnchors[name] = BIWEEKLY_SEED[name];
     });
     s._v = 5;
+  }
+  // v6: seed day-of-week for any route whose name clearly names a weekday.
+  // Only sets routes that don't already have days configured — won't overwrite Kelly's work.
+  if (!s._v || s._v < 6) {
+    if (!s.routeDays) s.routeDays = {};
+    const DAY_MAP = [
+      [/\bSun(day)?\b/i, 0],
+      [/\bMon(day)?\b/i, 1],
+      [/\bTue(s(day)?)?\b/i, 2],
+      [/\bWed(nesday)?\b/i, 3],
+      [/\bThu(rs(day)?)?\b/i, 4],
+      [/\bFri(day)?\b/i, 5],
+      [/\bSat(urday)?\b/i, 6],
+    ];
+    (s.routes || []).forEach(name => {
+      if (s.routeDays[name] && s.routeDays[name].length) return; // don't overwrite
+      const found = [];
+      DAY_MAP.forEach(([rx, d]) => { if (rx.test(name)) found.push(d); });
+      if (found.length) s.routeDays[name] = found;
+    });
+    s._v = 6;
   }
   return s;
 }
@@ -1172,6 +1200,37 @@ function toggleOverrideRouteWeek(checked) {
   renderPairs();
 }
 
+// Day-of-week override: when true, routes for ALL days of the week are shown, not just
+// the target day (today before 7 AM, tomorrow after 7 AM).
+let overrideRouteDay = false;
+function toggleOverrideRouteDay(checked) {
+  overrideRouteDay = !!checked;
+  renderPairs();
+}
+
+// Which day of the week should the route list show?
+// Before 7 AM local time: today  (Kelly is handling a morning revision — "Shawn called in at 4 AM").
+// After 7 AM local time:  tomorrow (Kelly is planning the next day's work).
+// Returns { dow: 0..6, label: "Friday", isTomorrow: bool }.
+function getTargetRouteDay() {
+  const now = new Date();
+  const hour = now.getHours();
+  const target = new Date(now);
+  const isTomorrow = hour >= 7;
+  if (isTomorrow) target.setDate(now.getDate() + 1);
+  const dow = target.getDay();
+  const label = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'][dow];
+  return { dow, label, isTomorrow };
+}
+
+// True if a route is scheduled to run on the given day-of-week (0=Sun..6=Sat).
+// Routes with no days configured are considered "every day" and always return true.
+function isRouteOnDay(routeName, dow) {
+  const days = state.routeDays?.[routeName];
+  if (!days || !days.length) return true;
+  return days.includes(dow);
+}
+
 // ═══════════════════════════════════════════════════════════════
 // CHANGE LOG — persistent notes on the Pairs tab for logging what changed today
 // ═══════════════════════════════════════════════════════════════
@@ -1285,21 +1344,33 @@ function renderRouteEditor() {
   const sorted = state.routes
     .map((r, i) => ({ name: r, index: i }))
     .sort((a, b) => a.name.localeCompare(b.name));
+  const DAY_LABELS = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
   list.innerHTML = sorted.map(({ name: r, index: i }) => {
     const peopleCount = state.people.filter(p => p.route === r).length;
     const anchor = (state.routeAnchors || {})[r] || '';
     const active = isRouteActive(r);
+    const days = (state.routeDays || {})[r] || [];
     if (editingRouteIndex === i) {
+      const dayChecks = DAY_LABELS.map((lbl, d) => `
+        <label style="display:inline-flex;align-items:center;gap:0.2rem;font-size:0.78rem;padding:0.15rem 0.35rem;background:${days.includes(d) ? '#dcfce7' : '#f1f5f9'};border-radius:3px;cursor:pointer;">
+          <input type="checkbox" class="route-edit-day-${i}" data-dow="${d}" ${days.includes(d) ? 'checked' : ''} style="margin:0;" />
+          ${lbl}
+        </label>`).join('');
       return `
         <div class="dispatcher-row" style="background:#fef3c7;flex-wrap:wrap;">
           <span style="font-size:1rem;">🗺️</span>
           <input type="text" id="route-edit-input-${i}" value="${esc(r)}" autofocus style="flex:1;min-width:140px;"
                  onkeydown="if(event.key==='Enter')saveEditRoute(${i});if(event.key==='Escape')cancelEditRoute();" />
-          <label style="font-size:0.78rem;color:var(--muted);">Anchor Mon:</label>
-          <input type="date" id="route-edit-anchor-${i}" value="${esc(anchor)}" style="font-size:0.85rem;padding:0.3rem;"
-                 onkeydown="if(event.key==='Enter')saveEditRoute(${i});if(event.key==='Escape')cancelEditRoute();" />
           <button class="btn btn-success btn-sm" onclick="saveEditRoute(${i})">✓ Save</button>
           <button class="btn btn-outline btn-sm" onclick="cancelEditRoute()">✕ Cancel</button>
+          <div style="flex-basis:100%;display:flex;flex-wrap:wrap;gap:0.4rem;align-items:center;padding-top:0.4rem;">
+            <label style="font-size:0.78rem;color:var(--muted);">Anchor Mon:</label>
+            <input type="date" id="route-edit-anchor-${i}" value="${esc(anchor)}" style="font-size:0.85rem;padding:0.3rem;"
+                   onkeydown="if(event.key==='Enter')saveEditRoute(${i});if(event.key==='Escape')cancelEditRoute();" />
+            <span style="font-size:0.78rem;color:var(--muted);margin-left:0.5rem;">Days:</span>
+            ${dayChecks}
+            <span style="font-size:0.72rem;color:var(--muted);">(none = every day)</span>
+          </div>
         </div>`;
     }
     const anchorLabel = anchor
@@ -1307,13 +1378,17 @@ function renderRouteEditor() {
            biweekly · ${formatMondayLabel(anchor)}${!active ? ' (off this wk)' : ''}
          </span>`
       : `<span style="font-size:0.74rem;color:var(--muted);">every week</span>`;
+    const daysLabel = days.length
+      ? `<span style="font-size:0.74rem;color:#3730a3;background:#e0e7ff;padding:0.1rem 0.4rem;border-radius:3px;">${days.map(d => DAY_LABELS[d]).join(', ')}</span>`
+      : `<span style="font-size:0.74rem;color:var(--muted);">every day</span>`;
     return `
       <div class="dispatcher-row">
         <span style="font-size:1rem;">🗺️</span>
         <span style="flex:1;font-weight:500;">${esc(r)}</span>
+        ${daysLabel}
         ${anchorLabel}
         <span style="font-size:0.78rem;color:var(--muted);">${peopleCount} people</span>
-        <button class="btn btn-outline btn-sm" onclick="startEditRoute(${i})" title="Edit route name and anchor date">✎ Edit</button>
+        <button class="btn btn-outline btn-sm" onclick="startEditRoute(${i})" title="Edit route name, anchor date, and days">✎ Edit</button>
         <button class="btn btn-danger btn-sm" onclick="removeRoute(${i})">✕</button>
       </div>`;
   }).join('');
@@ -1339,8 +1414,13 @@ function saveEditRoute(index) {
   const anchorInp  = document.getElementById('route-edit-anchor-' + index);
   const newName    = (inp?.value || '').trim();
   const newAnchor  = (anchorInp?.value || '').trim();  // "" means every-week
+  const newDays    = Array.from(document.querySelectorAll('.route-edit-day-' + index + ':checked'))
+                       .map(cb => parseInt(cb.dataset.dow, 10))
+                       .filter(n => !isNaN(n))
+                       .sort((a, b) => a - b);
   const oldName    = state.routes[index];
   const oldAnchor  = (state.routeAnchors || {})[oldName] || '';
+  const oldDays    = (state.routeDays || {})[oldName] || [];
 
   if (!newName) { alert('Route name cannot be empty.'); return; }
   if (newName !== oldName && state.routes.includes(newName)) {
@@ -1349,13 +1429,15 @@ function saveEditRoute(index) {
   }
   const nameChanged   = newName   !== oldName;
   const anchorChanged = newAnchor !== oldAnchor;
-  if (!nameChanged && !anchorChanged) {
+  const daysChanged   = JSON.stringify(newDays) !== JSON.stringify(oldDays);
+  if (!nameChanged && !anchorChanged && !daysChanged) {
     editingRouteIndex = null;
     renderRouteEditor();
     return;
   }
 
   // Build confirmation message
+  const DAY_LBL = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
   const peopleCount = state.people.filter(p => p.route === oldName).length;
   const lines = ['Save route?', ''];
   if (nameChanged)   lines.push(`NAME:        ${oldName}   →   ${newName}`);
@@ -1363,6 +1445,11 @@ function saveEditRoute(index) {
     const oldA = oldAnchor ? formatMondayLabel(oldAnchor) : 'every week';
     const newA = newAnchor ? formatMondayLabel(newAnchor) : 'every week';
     lines.push(`SCHEDULE: ${oldA}   →   ${newA}`);
+  }
+  if (daysChanged) {
+    const oldD = oldDays.length ? oldDays.map(d => DAY_LBL[d]).join(', ') : 'every day';
+    const newD = newDays.length ? newDays.map(d => DAY_LBL[d]).join(', ') : 'every day';
+    lines.push(`DAYS:         ${oldD}   →   ${newD}`);
   }
   if (nameChanged && peopleCount) {
     lines.push('');
@@ -1382,6 +1469,14 @@ function saveEditRoute(index) {
     state.routeAnchors[newName] = newAnchor;
   } else {
     delete state.routeAnchors[newName];
+  }
+  // Apply days change — under the (possibly new) name
+  if (!state.routeDays) state.routeDays = {};
+  if (nameChanged) delete state.routeDays[oldName];
+  if (newDays.length) {
+    state.routeDays[newName] = newDays;
+  } else {
+    delete state.routeDays[newName];
   }
 
   saveState();
@@ -1418,6 +1513,7 @@ function removeRoute(index) {
   if (!confirm(`Remove route "${name}"?${count ? `\n\n${count} people will become unassigned.` : ''}`)) return;
   state.routes.splice(index, 1);
   if (state.routeAnchors) delete state.routeAnchors[name];
+  if (state.routeDays)    delete state.routeDays[name];
   state.people.forEach(p => { if (p.route === name) p.route = ''; });
   saveState();
   renderRouteEditor();
@@ -2887,6 +2983,82 @@ function clearPairDataFor(personId) {
   delete state.pairData[String(personId)];
 }
 
+// ═══════════════════════════════════════════════════════════════
+// PARTNER PICKER MODAL — custom dropdown so the person's name stays
+// frozen at the top while scrolling the partner list. The native
+// <select> can't do this (the browser controls its appearance).
+// ═══════════════════════════════════════════════════════════════
+function openPartnerPicker(personId) {
+  const person = state.people.find(p => p.id === personId);
+  if (!person) return;
+  const currentPartnerId = state.pairs[personId];
+
+  // Build the option rows — "unpaired" + "alone" + every other person alphabetically
+  const others = getSortedPeople(state.people).filter(p => p.id !== personId);
+  const rowHtml = (value, label, extra, selected) => {
+    const bg = selected ? '#dcfce7' : 'transparent';
+    const chk = selected ? '<span style="color:#15803d;font-weight:700;">✓ </span>' : '';
+    return `<button onclick="pickPartner(${personId}, ${JSON.stringify(value)})"
+                    style="width:100%;text-align:left;padding:0.7rem 1rem;border:none;background:${bg};cursor:pointer;display:flex;align-items:center;gap:0.5rem;border-bottom:1px solid #f1f5f9;font-size:0.95rem;"
+                    onmouseover="this.style.background='${selected ? '#bbf7d0' : '#f1f5f9'}';"
+                    onmouseout="this.style.background='${bg}';">
+              ${chk}<span style="flex:1;">${label}</span>${extra || ''}
+            </button>`;
+  };
+
+  let rows = '';
+  rows += rowHtml('', '<em style="color:var(--muted);">— unpaired —</em>', '', !currentPartnerId);
+  rows += rowHtml(String(ALONE), '🧍 <strong style="color:#0891b2;">Alone</strong>', '', currentPartnerId === ALONE);
+  others.forEach(p => {
+    const partnerOf = state.pairs[p.id];
+    const isPairedElsewhere = partnerOf && partnerOf !== ALONE && partnerOf !== personId;
+    const pairedWithName = isPairedElsewhere ? state.people.find(x => x.id === partnerOf)?.name : null;
+    const extra = isPairedElsewhere
+      ? `<span style="font-size:0.75rem;color:#92400e;background:#fef3c7;padding:0.1rem 0.4rem;border-radius:3px;">currently ↔ ${esc(pairedWithName || '?')}</span>`
+      : (partnerOf === ALONE ? `<span style="font-size:0.75rem;color:#0e7490;">alone</span>` : '');
+    const selected = !isPairedElsewhere && partnerOf !== ALONE && currentPartnerId === p.id;
+    const name = esc(p.name) + (p.route ? ` <span style="color:var(--muted);font-size:0.78rem;">[${esc(p.route)}]</span>` : '');
+    rows += rowHtml(String(p.id), name, extra, selected);
+  });
+
+  let modal = document.getElementById('partner-picker-modal');
+  if (!modal) {
+    modal = document.createElement('div');
+    modal.id = 'partner-picker-modal';
+    modal.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.5);display:flex;align-items:center;justify-content:center;z-index:9999;padding:1rem;';
+    modal.onclick = (e) => { if (e.target === modal) closePartnerPicker(); };
+    document.body.appendChild(modal);
+  }
+  modal.innerHTML = `
+    <div style="background:white;border-radius:8px;max-width:500px;width:100%;max-height:85vh;display:flex;flex-direction:column;box-shadow:0 10px 40px rgba(0,0,0,0.3);overflow:hidden;">
+      <!-- STICKY HEADER — stays visible while the list below scrolls -->
+      <div style="background:#3730a3;color:#fff;padding:0.9rem 1rem;display:flex;align-items:center;justify-content:space-between;gap:0.5rem;">
+        <div>
+          <div style="font-size:0.78rem;opacity:0.85;text-transform:uppercase;letter-spacing:0.05em;">Pairing</div>
+          <div style="font-size:1.15rem;font-weight:700;">${esc(person.name)}</div>
+          <div style="font-size:0.78rem;opacity:0.85;">with…</div>
+        </div>
+        <button onclick="closePartnerPicker()" style="background:rgba(255,255,255,0.15);border:none;color:#fff;font-size:1.1rem;width:2rem;height:2rem;border-radius:4px;cursor:pointer;">✕</button>
+      </div>
+      <!-- SCROLLABLE LIST -->
+      <div style="overflow-y:auto;flex:1;">
+        ${rows}
+      </div>
+    </div>`;
+  modal.style.display = 'flex';
+}
+
+function pickPartner(personId, rawValue) {
+  closePartnerPicker();
+  // setPair expects a string — empty for unpaired, ALONE sentinel, or numeric id
+  setPair(personId, rawValue);
+}
+
+function closePartnerPicker() {
+  const m = document.getElementById('partner-picker-modal');
+  if (m) m.style.display = 'none';
+}
+
 function renderPairs() {
   const container = document.getElementById('pairs-container');
   const empty     = document.getElementById('pairs-empty');
@@ -2902,16 +3074,23 @@ function renderPairs() {
     logTa.value = state.changeLog || '';
   }
 
-  // Update the "showing routes for week of …" label and the override checkbox
+  // Update the label describing what's being shown, and sync the override checkboxes.
   const weekLabel = document.getElementById('pairs-week-label');
   if (weekLabel) {
     const m = getCurrentWeekMonday();
-    weekLabel.textContent = overrideRouteWeek
-      ? '⚠ Override on — showing all routes including off-week'
-      : 'Showing routes for week of ' + formatMondayLabel(m);
+    const td = getTargetRouteDay();
+    const weekPart = overrideRouteWeek
+      ? '⚠ all weeks (off-week included)'
+      : 'week of ' + formatMondayLabel(m);
+    const dayPart = overrideRouteDay
+      ? '⚠ all days'
+      : td.label + (td.isTomorrow ? '\'s (tomorrow)' : '\'s (today)');
+    weekLabel.textContent = 'Showing ' + dayPart + ' routes · ' + weekPart;
   }
   const overrideBox = document.getElementById('override-route-week');
   if (overrideBox && overrideBox.checked !== overrideRouteWeek) overrideBox.checked = overrideRouteWeek;
+  const overrideDayBox = document.getElementById('override-route-day');
+  if (overrideDayBox && overrideDayBox.checked !== overrideRouteDay) overrideDayBox.checked = overrideRouteDay;
 
   if (!state.people.length) {
     empty.classList.remove('hidden'); container.innerHTML = ''; count.textContent = ''; return;
@@ -2937,12 +3116,6 @@ function renderPairs() {
     const isAlone   = (partnerId === ALONE);
     const hasPair   = !!partnerId; // true for both alone and real partners
 
-    const opts = getSortedPeople(state.people)
-      .filter(p => p.id !== person.id)
-      .map(p => `<option value="${p.id}" ${!isAlone && partnerId === p.id ? 'selected' : ''}>${esc(p.name)}${p.route ? ' ['+esc(p.route)+']' : ''}</option>`)
-      .join('');
-
-    const aloneSelected = isAlone ? 'selected' : '';
     const cardClass = isAlone ? 'pair-alone' : (!partnerId ? 'pair-unpaired' : '');
 
     // Per-person pair data (truck/route/note belong to each individual)
@@ -2955,19 +3128,26 @@ function renderPairs() {
       `<option value="${esc(t)}" ${pdData.truck === t ? 'selected' : ''}>${esc(t)}</option>`
     ).join('');
 
-    // Filter route choices to "this week's" routes by default.
-    // When the user has toggled the override on, all routes are shown but off-week ones are marked.
-    // Also: if a person already has an off-week route assigned, include it so it doesn't visually disappear.
+    // Filter route choices by TWO rules:
+    //  1. biweekly week  (unless overrideRouteWeek is on)
+    //  2. day-of-week    (unless overrideRouteDay  is on)
+    // Also: a route that's already assigned to this person stays in the list so it doesn't vanish.
     const activeRouteSet = new Set(getActiveRouteNames());
-    let routeList;
-    if (overrideRouteWeek) {
-      routeList = [...(state.routes || [])];
-    } else {
-      routeList = (state.routes || []).filter(r => activeRouteSet.has(r) || r === pdData.route);
+    const targetDay = getTargetRouteDay();
+    let routeList = [...(state.routes || [])];
+    if (!overrideRouteWeek) {
+      routeList = routeList.filter(r => activeRouteSet.has(r) || r === pdData.route);
+    }
+    if (!overrideRouteDay) {
+      routeList = routeList.filter(r => isRouteOnDay(r, targetDay.dow) || r === pdData.route);
     }
     const routeOpts = [...routeList].sort((a, b) => a.localeCompare(b)).map(r => {
       const offWeek = !activeRouteSet.has(r);
-      const label = esc(r) + (offWeek ? ' (off-week)' : '');
+      const offDay  = !isRouteOnDay(r, targetDay.dow);
+      const bits = [];
+      if (offWeek) bits.push('off-week');
+      if (offDay)  bits.push('off-day');
+      const label = esc(r) + (bits.length ? ' (' + bits.join(', ') + ')' : '');
       return `<option value="${esc(r)}" ${pdData.route === r ? 'selected' : ''}>${label}</option>`;
     }).join('');
 
@@ -2980,11 +3160,14 @@ function renderPairs() {
             ${person.route ? `<div class="pair-route-tag">${esc(person.route)}</div>` : ''}
           </div>
           <span class="pair-arrow">→</span>
-          <select style="flex:1;min-width:0;" onchange="setPair(${person.id}, this.value)">
-            <option value="">— unpaired —</option>
-            <option value="${ALONE}" ${aloneSelected} style="color:#0891b2;font-weight:600;">🧍 Alone</option>
-            ${opts}
-          </select>
+          <button onclick="openPartnerPicker(${person.id})"
+                  style="flex:1;min-width:0;text-align:left;padding:0.5rem 0.75rem;background:#fff;border:1px solid #cbd5e1;border-radius:6px;cursor:pointer;font-size:0.95rem;display:flex;align-items:center;justify-content:space-between;gap:0.5rem;"
+                  title="Click to choose partner">
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;${isAlone ? 'color:#0891b2;font-weight:600;' : (!partnerId ? 'color:var(--muted);font-style:italic;' : 'font-weight:500;')}">
+              ${isAlone ? '🧍 Alone' : (partnerId ? esc(state.people.find(p => p.id === partnerId)?.name || '(unknown)') : '— unpaired —')}
+            </span>
+            <span style="color:var(--muted);font-size:0.8rem;">▾</span>
+          </button>
         </div>
         ${hasPair ? `
         <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
