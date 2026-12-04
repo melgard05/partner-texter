@@ -21,4 +21,5 @@ Firebase config, Zapier webhook URLs, dispatcher names/phones, email recipients,
 ## Behavior notes
 - Work days are Mon–Fri. Pairs tab target day: before 7 AM = today, from 7 AM = next work day; weekends roll to Monday (`getTargetWorkDate`). Sends/email/history use the next work day (`getNextWorkDate`).
 - Max 2 people per route. Biweekly routes use anchor Mondays (`state.routeAnchors`); run days in `state.routeDays`.
-- Change requests: saved under `partnerTexter/changeRequests`, emailed to kelly@stevessanitation.com with subject `Partner Texter request (<id>): …`.
+- Change requests: saved under `partnerTexter/changeRequests`, emailed to kelly@stevessanitation.com with subject `Partner Texter request (<id>): …`. A scheduled task reads them and sends Kelly a plan; nothing is built until Kelly says go (with the request id) in his Partner Texter chat. Then follow the release checklist above and list the id in that build's CHANGELOG `req`.
+- What's New popup: shows every CHANGELOG entry newer than the build the device last saw (`localStorage` key in `WHATS_NEW_KEY`); with no record, the last 7 days.

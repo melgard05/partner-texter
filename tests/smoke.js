@@ -51,7 +51,7 @@ const check = (ok, msg) => { if (!ok) failures.push(msg); console.log((ok ? '  â
 
   console.log('Screens with sample data');
   await page.evaluate(() => {
-    localStorage.removeItem('pt_lastSeenBuild');
+    localStorage.removeItem(WHATS_NEW_KEY);
     const s = JSON.parse(JSON.stringify(BAKED_IN.state));
     s.people = [
       { id: 1, name: 'Alice Test', phone: '+12185550001', route: '' },
@@ -91,8 +91,27 @@ const check = (ok, msg) => { if (!ok) failures.push(msg); console.log((ok ? '  â
   check(mail.to === 'kelly@stevessanitation.com' && mail.subject.startsWith('Partner Texter request (rtest01)'), 'request email is addressed and tagged with its id');
 
   console.log("What's new popup");
+  const range = await page.evaluate(() => {
+    const builds = (list) => list.map(e => e.build);
+    const oldest = CHANGELOG[CHANGELOG.length - 1].build;
+    return {
+      fromOldest: builds(getUnseenChangelog(oldest)),
+      fromCurrent: builds(getUnseenChangelog(BUILD)),
+      noRecordToday: builds(getUnseenChangelog(null, new Date(CHANGELOG[0].date + 'T12:00:00'))),
+      noRecordLater: builds(getUnseenChangelog(null, new Date('2030-01-01T12:00:00'))),
+      expectedFromOldest: builds(CHANGELOG.filter(e => isBuildNewer(e.build, oldest))),
+      lastWeek: builds(CHANGELOG.filter(e => (new Date(CHANGELOG[0].date + 'T12:00:00') - parseLocalDate(e.date)) / 86400000 <= 7)),
+      current: BUILD,
+    };
+  });
+  check(JSON.stringify(range.fromOldest) === JSON.stringify(range.expectedFromOldest), 'popup lists every build since the one the device last ran');
+  check(range.fromCurrent.length === 0, 'nothing listed when already on the current build');
+  check(JSON.stringify(range.noRecordToday) === JSON.stringify(range.lastWeek), 'device with no record sees the last week of changes');
+  check(range.noRecordLater.length === 1 && range.noRecordLater[0] === range.current, 'with nothing recent, device with no record still sees the current build');
   await page.evaluate(() => maybeShowWhatsNew());
   check(await page.isVisible('#whats-new-modal'), 'popup appears on first load of a build');
+  const shownBuilds = await page.locator('#whats-new-modal code').allTextContents();
+  check(shownBuilds.length >= 2, `popup shows today's earlier builds too (${shownBuilds.join(', ')})`);
   await page.evaluate(() => closeWhatsNew());
   await page.evaluate(() => maybeShowWhatsNew());
   check(!(await page.isVisible('#whats-new-modal')), 'popup does not reappear after it was closed');

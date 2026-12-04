@@ -295,7 +295,7 @@
         <span id="cr-status" style="font-size:0.8rem;color:#4338ca;"></span>
       </div>
       <p style="font-size:0.75rem;color:#6366f1;margin:0.4rem 0 0.6rem;">
-        Requests are emailed to Kelly. Claude checks for new ones several times a day, builds and tests the change, and publishes it — you'll see it in "What's new" after refreshing.
+        Requests are emailed to Kelly. Claude sends him a plan for each one; once he approves it, the change is built, tested and published — you'll see it in "What's new" after refreshing.
       </p>
       <div id="cr-list"></div>
     </div>
@@ -809,7 +809,7 @@ const DB_PATH = 'partnerTexter';
 // it publishes the new build string. Older sessions listening to the
 // same path will then show an "Update available" banner.
 // ═══════════════════════════════════════════════════════════════
-const BUILD = 'v2026.12.04-2';
+const BUILD = 'v2026.12.04-3';
 const BUILD_DB_PATH = DB_PATH + '/currentBuild';
 
 // ═══════════════════════════════════════════════════════════════
@@ -819,9 +819,13 @@ const BUILD_DB_PATH = DB_PATH + '/currentBuild';
 // which marks those requests "Done" in the Request-a-change list.
 // ═══════════════════════════════════════════════════════════════
 const CHANGELOG = [
+  { build: 'v2026.12.04-3', date: '2026-12-04', req: [], items: [
+    '"What\'s new" now lists every change since the version you were last using. This time it shows everything from the past week so nobody misses today\'s updates.',
+    'Change requests now go to Kelly for approval before they\'re built.',
+  ]},
   { build: 'v2026.12.04-2', date: '2026-12-04', req: [], items: [
     'Friday after 7 AM (and all weekend), the Pairs tab shows Monday\'s routes. Sends, the pairings email and history made on a Friday are dated for Monday.',
-    'New "Request a change" bar at the top: type a change, it\'s emailed to Kelly and Claude builds, tests and publishes it.',
+    'New "Request a change" bar at the top: type a change and it\'s emailed to Kelly.',
     'This "What\'s new" popup appears once after each update. Tap the build number any time to see it again.',
     'Fixed the "Show off-week routes" and "Show all days\' routes" checkboxes, which were stretched out of shape.',
     'The ✏️ Edit button in the dispatcher bar now highlights the Settings tab.',
@@ -1033,7 +1037,10 @@ function publishBuildIfNewer() {
 // Shown once per device after an update (remembers the last build seen in
 // localStorage). Tapping the build badge opens the full list any time.
 // ═══════════════════════════════════════════════════════════════
-const WHATS_NEW_KEY = 'pt_lastSeenBuild';
+// v2 key: builds before v2026.12.04-3 stored a "seen" mark after showing only
+// one entry, so every device starts fresh and gets the full last-week list once.
+const WHATS_NEW_KEY = 'pt_lastSeenBuild_v2';
+const WHATS_NEW_FALLBACK_DAYS = 7;
 
 function readLastSeenBuild() {
   try { return localStorage.getItem(WHATS_NEW_KEY); } catch (e) { return null; }
@@ -1042,12 +1049,20 @@ function writeLastSeenBuild(b) {
   try { localStorage.setItem(WHATS_NEW_KEY, b); } catch (e) {}
 }
 
-// Entries to show automatically: everything newer than the last build this
-// device saw (at most 5). A device that has never recorded one sees just the
-// current build's entry.
-function getUnseenChangelog(lastSeen) {
-  if (!lastSeen) return CHANGELOG.filter(e => e.build === BUILD).slice(0, 1);
-  return CHANGELOG.filter(e => isBuildNewer(e.build, lastSeen)).slice(0, 5);
+// Entries to show automatically: every build newer than the one this device
+// last saw, up to the current build. If the device has no record of what it was
+// running, show everything released in the last WHATS_NEW_FALLBACK_DAYS days
+// (always at least the current build's entry).
+function getUnseenChangelog(lastSeen, now) {
+  const upToCurrent = CHANGELOG.filter(e => !isBuildNewer(e.build, BUILD));
+  if (lastSeen && parseBuild(lastSeen)) {
+    return upToCurrent.filter(e => isBuildNewer(e.build, lastSeen));
+  }
+  const cutoff = new Date(now || new Date());
+  cutoff.setHours(0, 0, 0, 0);
+  cutoff.setDate(cutoff.getDate() - WHATS_NEW_FALLBACK_DAYS);
+  const recent = upToCurrent.filter(e => { const d = parseLocalDate(e.date); return d && d >= cutoff; });
+  return recent.length ? recent : upToCurrent.slice(0, 1);
 }
 
 function maybeShowWhatsNew() {
