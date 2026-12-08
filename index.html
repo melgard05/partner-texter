@@ -809,7 +809,7 @@ const DB_PATH = 'partnerTexter';
 // it publishes the new build string. Older sessions listening to the
 // same path will then show an "Update available" banner.
 // ═══════════════════════════════════════════════════════════════
-const BUILD = 'v2026.12.04-4';
+const BUILD = 'v2026.12.08-1';
 const BUILD_DB_PATH = DB_PATH + '/currentBuild';
 
 // ═══════════════════════════════════════════════════════════════
@@ -819,6 +819,9 @@ const BUILD_DB_PATH = DB_PATH + '/currentBuild';
 // which marks those requests "Done" in the Request-a-change list.
 // ═══════════════════════════════════════════════════════════════
 const CHANGELOG = [
+  { build: 'v2026.12.08-1', date: '2026-12-08', req: ['rf9x7df'], items: [
+    'Reset Pairings now asks whether to clear the Change Log too, when it has notes in it. OK clears the notes, Cancel keeps them.',
+  ]},
   { build: 'v2026.12.04-4', date: '2026-12-04', req: [], items: [
     'Fixed: tapping a name in the "Pairing … with" list now pairs them. Before, nothing happened when you tapped.',
   ]},
@@ -2547,6 +2550,15 @@ function clearPairs() {
 function resetPairings() {
   if (!Object.keys(state.pairs).length) { alert('No pairings to reset.'); return; }
   if (!confirm('Reset all pairings? This will unassign every partner.')) return;
+  // If the Change Log has notes, offer to clear it too (OK = clear, Cancel = keep).
+  if ((state.changeLog || '').trim() &&
+      confirm('Also clear the Change Log?\n\nOK = clear the notes too\nCancel = keep the notes')) {
+    state.changeLog = '';
+    const ta = document.getElementById('change-log');
+    if (ta) ta.value = '';
+    const saved = document.getElementById('change-log-saved');
+    if (saved) saved.textContent = 'cleared';
+  }
   clearPairs();
 }
 

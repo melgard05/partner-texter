@@ -92,6 +92,25 @@ const check = (ok, msg) => { if (!ok) failures.push(msg); console.log((ok ? '  �
   await page.click('#partner-picker-modal button[data-pick-value="2"]');
   check(await page.evaluate(() => state.pairs[3] === 2 && state.pairs[2] === 3 && !state.pairs[1]), 'picking someone already paired moves them and frees their old partner');
 
+  console.log('Reset pairings and the change log');
+  const resetCase = async (log, answers) => page.evaluate(({ log, answers }) => {
+    state.pairs = { 1: 2, 2: 1 }; state.changeLog = log; renderPairs();
+    const asked = []; const realConfirm = window.confirm;
+    window.confirm = (msg) => { asked.push(msg); return answers.shift(); };
+    resetPairings();
+    window.confirm = realConfirm;
+    return { asked: asked.length, pairsLeft: Object.keys(state.pairs).length, log: state.changeLog,
+             box: document.getElementById('change-log').value };
+  }, { log, answers });
+  let r = await resetCase('7:15 AM — Shawn called in', [true, true]);
+  check(r.asked === 2 && r.pairsLeft === 0 && r.log === '' && r.box === '', 'reset with notes: OK on the second question clears pairs and the change log');
+  r = await resetCase('7:15 AM — Shawn called in', [true, false]);
+  check(r.asked === 2 && r.pairsLeft === 0 && r.log === '7:15 AM — Shawn called in', 'reset with notes: Cancel on the second question keeps the change log');
+  r = await resetCase('   ', [true]);
+  check(r.asked === 1 && r.pairsLeft === 0, 'reset with an empty change log asks only once');
+  r = await resetCase('notes', [false]);
+  check(r.asked === 1 && r.pairsLeft === 2 && r.log === 'notes', 'cancelling the reset changes nothing');
+
   console.log('Change requests');
   await page.evaluate(() => toggleChangeRequests(true));
   check(await page.isVisible('#cr-body'), 'Request a change panel opens');
