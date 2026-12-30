@@ -331,6 +331,26 @@ const check = (ok, msg) => { if (!ok) failures.push(msg); console.log((ok ? '  â
   check(/Priority drivers without a rider: 2\. Troy Hanson, 3\. Blake Moen/.test(await page.textContent('#scratch-summary')), 'review warns about priority drivers left without a rider');
   await page.evaluate(() => { closeScratchReview(); state.pairs = {}; state.riderPriority = {}; state.seasonStarts = {}; renderScratchPlan(); });
 
+  console.log('Scratch Pad full screen');
+  await page.evaluate(() => exitScratchFull());
+  check(!(await page.isVisible('.scratch-exit-full')), 'Done button hidden in normal view');
+  await page.click('#scratch-pad');
+  const full = await page.evaluate(() => { const b = document.getElementById('scratch-box').getBoundingClientRect(); return b.width >= window.innerWidth - 2 && b.height >= window.innerHeight - 2; });
+  check(full, 'tapping the Scratch Pad opens it full screen');
+  check(await page.isVisible('.scratch-exit-full'), 'Done button shows in full screen');
+  await page.click('.scratch-exit-full');
+  check(await page.evaluate(() => !document.getElementById('scratch-box').classList.contains('scratch-full')), 'Done goes back to normal');
+  await page.click('#scratch-pad');
+  await page.keyboard.press('Escape');
+  check(await page.evaluate(() => !document.getElementById('scratch-box').classList.contains('scratch-full')), 'Esc goes back to normal');
+  await page.click('#scratch-pad');
+  await page.fill('#scratch-pad', 'Travis - Jeff');
+  await page.click('button[onclick="openScratchReview()"]');
+  check(await page.isVisible('#scratch-apply'), 'review window opens on top of full screen');
+  await page.click('#scratch-apply');
+  check(await page.evaluate(() => !document.getElementById('scratch-box').classList.contains('scratch-full')), 'applying pairs closes full screen');
+  await page.evaluate(() => { state.pairs = {}; state.pairData = {}; });
+
   console.log('Change requests');
   await page.evaluate(() => toggleChangeRequests(true));
   check(await page.isVisible('#cr-body'), 'Request a change panel opens');

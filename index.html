@@ -201,7 +201,13 @@
     .email-status-sending { background: #dbeafe; color: #1d4ed8; }
     .email-status-success { background: #dcfce7; color: #166534; }
     .email-status-error   { background: #fee2e2; color: #991b1b; }
-  </style>
+    /* Scratch Pad full screen: opens when you tap into the notes */
+  .scratch-exit-full { display: none; }
+  #scratch-box.scratch-full { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; height: 100dvh; box-sizing: border-box; z-index: 9000; margin: 0; border-radius: 0; display: flex; flex-direction: column; overflow-y: auto; padding: 0.8rem 1rem; }
+  #scratch-box.scratch-full .scratch-exit-full { display: inline-block; }
+  #scratch-box.scratch-full #scratch-pad { flex: 1 1 auto; min-height: 45vh; font-size: 1.05rem; resize: none !important; }
+  html:has(body.scratch-full-open), body.scratch-full-open { overflow: hidden; }
+</style>
 </head>
 <body>
 
@@ -376,18 +382,19 @@
       </div>
 
       <!-- Scratch Pad — type the day's plan like a notepad, then convert it into pairs -->
-      <div style="background:#ecfeff;border:1px solid #a5f3fc;border-radius:6px;padding:0.6rem 0.75rem;margin-bottom:0.75rem;">
+      <div id="scratch-box" style="background:#ecfeff;border:1px solid #a5f3fc;border-radius:6px;padding:0.6rem 0.75rem;margin-bottom:0.75rem;">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.4rem;">
           <strong style="font-size:0.9rem;color:#155e75;">📝 Scratch Pad</strong>
-          <div style="display:flex;gap:0.3rem;align-items:center;">
+          <div style="display:flex;gap:0.3rem;align-items:center;flex-wrap:wrap;justify-content:flex-end;">
             <span id="scratch-saved" style="font-size:0.72rem;color:#155e75;opacity:0.75;"></span>
             <button class="btn btn-outline btn-sm" onclick="openScratchMatching()" title="See, add or remove remembered matches" style="font-size:0.75rem;padding:0.2rem 0.5rem;">🧠 Matching<span id="scratch-alias-count"></span></button>
             <button class="btn btn-primary btn-sm" onclick="openScratchReview()" style="font-size:0.8rem;padding:0.25rem 0.7rem;">✨ Convert to Pairs</button>
+            <button class="btn btn-outline btn-sm scratch-exit-full" onclick="exitScratchFull()" title="Back to the normal view (Esc)" style="font-size:0.75rem;padding:0.2rem 0.5rem;">⤡ Done</button>
             <button class="btn btn-outline btn-sm" onclick="clearScratchPad()" title="Clear the scratch pad" style="font-size:0.75rem;padding:0.2rem 0.5rem;color:var(--danger);border-color:var(--danger);">✕ Clear</button>
           </div>
         </div>
         <textarea id="scratch-pad" rows="5" placeholder="One line per crew, like a notepad — e.g.&#10;Travis - Jeff N&#10;Blake - Becker N route - Lucy&#10;James Sr - RO   (RO = Roll Off)"
-                  oninput="onScratchInput()"
+                  oninput="onScratchInput()" onfocus="enterScratchFull()" onclick="enterScratchFull()"
                   style="width:100%;font-size:0.9rem;padding:0.45rem;border:1px solid #a5f3fc;border-radius:4px;resize:vertical;background:#f8feff;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;"></textarea>
         <div id="scratch-plan" style="margin-top:0.45rem;display:flex;flex-direction:column;gap:0.3rem;"></div>
         <div id="scratch-status" style="font-size:0.72rem;color:#155e75;margin-top:0.3rem;opacity:0.9;">
@@ -829,7 +836,7 @@ const DB_PATH = 'partnerTexter';
 // it publishes the new build string. Older sessions listening to the
 // same path will then show an "Update available" banner.
 // ═══════════════════════════════════════════════════════════════
-const BUILD = 'v2026.12.30-4';
+const BUILD = 'v2026.12.30-5';
 const BUILD_DB_PATH = DB_PATH + '/currentBuild';
 
 // ═══════════════════════════════════════════════════════════════
@@ -839,6 +846,9 @@ const BUILD_DB_PATH = DB_PATH + '/currentBuild';
 // which marks those requests "Done" in the Request-a-change list.
 // ═══════════════════════════════════════════════════════════════
 const CHANGELOG = [
+  { build: 'v2026.12.30-5', date: '2026-12-30', req: [], items: [
+    'Tap into the Scratch Pad and it opens full screen, so you have room to write. Tap ⤡ Done (or press Esc) to go back. It also closes on its own after you apply your pairs.',
+  ]},
   { build: 'v2026.12.30-4', date: '2026-12-30', req: [], items: [
     'New ⭐ Drivers needing a rider list on the Scratch Pad, ranked so the top driver gets a rider first. A ✓ means they already have one.',
     'Each season (Spring, Summer, Fall, Winter) keeps its own list and switches over on its own every year. Tap ✏️ Edit to reorder, add or remove drivers, or change when a season starts.',
@@ -2082,6 +2092,7 @@ function applyScratchReview() {
   if (st) st.innerHTML = `✅ Applied: ${pairCount} pair${pairCount !== 1 ? 's' : ''}, ${aloneCount} alone${left.length ? `, ${left.length} unpaired` : ''}.`
     + (learned ? ` 🧠 Remembered ${learned} match${learned !== 1 ? 'es' : ''}.` : '') + ' Check the cards, then Send or Save Revision.';
   updateAliasCount();
+  exitScratchFull();
 }
 
 function updateAliasCount() {
@@ -2431,6 +2442,30 @@ function setSeasonStart(season) {
   saveState();
   openRiderPriority(season);
 }
+
+// ── Scratch Pad full screen ──
+function enterScratchFull() {
+  const box = document.getElementById('scratch-box');
+  if (!box || box.classList.contains('scratch-full')) return;
+  box.classList.add('scratch-full');
+  document.body.classList.add('scratch-full-open');
+}
+
+function exitScratchFull() {
+  const box = document.getElementById('scratch-box');
+  if (!box) return;
+  box.classList.remove('scratch-full');
+  document.body.classList.remove('scratch-full-open');
+  const ta = document.getElementById('scratch-pad');
+  if (ta && document.activeElement === ta) ta.blur();
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  const open = ['scratch-modal', 'scratch-matching-modal', 'rider-days-modal', 'cover-routes-modal', 'rider-priority-modal']
+    .some(id => { const m = document.getElementById(id); return m && m.style.display !== 'none'; });
+  if (!open) exitScratchFull();
+});
 
 // ── Matching screen: see, add and remove remembered matches ──
 function openScratchMatching() {
