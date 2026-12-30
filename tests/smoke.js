@@ -303,6 +303,34 @@ const check = (ok, msg) => { if (!ok) failures.push(msg); console.log((ok ? '  �
   check(await page.evaluate(i => !state.coverRoutes[i], tgt.iso), 'removing a route to cover works');
   await page.evaluate(() => { closePlanModal('cover-routes-modal'); state.pairs = {}; state.pairData = {}; state.riderDays = {}; renderScratchPlan(); });
 
+  console.log('Seasonal rider priority');
+  const seasons = await page.evaluate(() => ['2027-01-10','2027-03-15','2027-07-04','2027-10-01','2027-12-24'].map(x => getSeasonFor(isoToDate(x))).join(','));
+  check(seasons === 'winter,spring,summer,fall,winter', 'dates fall in the right season, wrapping past New Year');
+  const curSeason = await page.evaluate(() => { state.riderPriority = {}; state.seasonStarts = {}; renderScratchPlan(); return getSeasonFor(getTargetRouteDay().date); });
+  await page.click('#scratch-plan button[onclick^="openRiderPriority"]');
+  check(await page.isVisible('#rider-priority-modal'), 'Edit opens the priority screen');
+  for (const id of ['100', '106', '104']) { await page.selectOption('#prio-add', id); await page.click('#rider-priority-modal button[onclick^="addPriority"]'); }
+  check(await page.evaluate(s => JSON.stringify(state.riderPriority[s]), curSeason) === '[100,106,104]', 'drivers are added in order');
+  await page.click('#rider-priority-modal .prio-row[data-id="104"] button[title="Move up"]');
+  check(await page.evaluate(s => JSON.stringify(state.riderPriority[s]), curSeason) === '[100,104,106]', 'moving a driver up changes the order');
+  const other = curSeason === 'summer' ? 'winter' : 'summer';
+  await page.click(`#rider-priority-modal button[data-season="${other}"]`);
+  check(await page.evaluate(() => document.querySelectorAll('#rider-priority-modal .prio-row').length) === 0, 'each season has its own list');
+  await page.selectOption('#season-month', '5');
+  await page.fill('#season-day', '25');
+  await page.dispatchEvent('#season-day', 'change');
+  check(await page.evaluate(s => state.seasonStarts[s], other) === '05-25', 'season start date can be changed');
+  await page.click('#rider-priority-modal button[onclick^="closePlanModal"]');
+  const prTxt = await page.textContent('#plan-priority');
+  check(/1\. Travis Murphy/.test(prTxt) && /2\. Troy Hanson/.test(prTxt) && /3\. Blake Moen/.test(prTxt), 'Scratch Pad shows the ranked list for this season');
+  await page.evaluate(() => { state.pairs = { 100: 101, 104: ALONE }; renderScratchPlan(); });
+  const prChips = await page.$$eval('#plan-priority span', els => els.map(e => e.textContent));
+  check(prChips[0].startsWith('✓') && !prChips[1].startsWith('✓'), 'drivers with a rider get a check; riding alone does not count');
+  await page.fill('#scratch-pad', 'Travis - Jeff\nTroy alone');
+  await page.click('button[onclick="openScratchReview()"]');
+  check(/Priority drivers without a rider: 2\. Troy Hanson, 3\. Blake Moen/.test(await page.textContent('#scratch-summary')), 'review warns about priority drivers left without a rider');
+  await page.evaluate(() => { closeScratchReview(); state.pairs = {}; state.riderPriority = {}; state.seasonStarts = {}; renderScratchPlan(); });
+
   console.log('Change requests');
   await page.evaluate(() => toggleChangeRequests(true));
   check(await page.isVisible('#cr-body'), 'Request a change panel opens');
