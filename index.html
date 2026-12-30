@@ -836,7 +836,7 @@ const DB_PATH = 'partnerTexter';
 // it publishes the new build string. Older sessions listening to the
 // same path will then show an "Update available" banner.
 // ═══════════════════════════════════════════════════════════════
-const BUILD = 'v2026.12.30-9';
+const BUILD = 'v2026.12.30-10';
 const BUILD_DB_PATH = DB_PATH + '/currentBuild';
 
 // ═══════════════════════════════════════════════════════════════
@@ -846,6 +846,9 @@ const BUILD_DB_PATH = DB_PATH + '/currentBuild';
 // which marks those requests "Done" in the Request-a-change list.
 // ═══════════════════════════════════════════════════════════════
 const CHANGELOG = [
+  { build: 'v2026.12.30-10', date: '2026-12-30', req: ['rakgy94'], items: [
+    'Available riders now has a ⏳ Temporary riders spot. Add someone for a date range (like Jim Jr, Dec 24 to Dec 31) and they show as available every work day in that range, on top of the weekly list.',
+  ]},
   { build: 'v2026.12.30-9', date: '2026-12-30', req: ['rad171g'], items: [
     'Tapping ✕ Clear on the Scratch Pad now starts it over with the day\'s available riders, one per line. Just type a driver after each dash.',
     'Routes to cover can now repeat every week or every other week. When adding one, pick "Every Monday" (or whatever day) or "Every other Monday" instead of "Just this day". All repeating routes are listed at the bottom of that screen, and ✕ stops one.',
@@ -1344,6 +1347,7 @@ function migrateState(s) {
   if (!s.riderPriority || typeof s.riderPriority !== 'object' || Array.isArray(s.riderPriority)) s.riderPriority = {};
   if (!s.riderBiweekly || typeof s.riderBiweekly !== 'object' || Array.isArray(s.riderBiweekly)) s.riderBiweekly = {};
   if (!s.coverRecurring || typeof s.coverRecurring !== 'object' || Array.isArray(s.coverRecurring)) s.coverRecurring = {};
+  if (!s.riderTemp || typeof s.riderTemp !== 'object' || Array.isArray(s.riderTemp)) s.riderTemp = {};
   if (Array.isArray(s.people)) s.people.forEach(p => { if (!('route' in p)) p.route = ''; });
   if (!s._v || s._v < 3) {
     if (s.template && !s.template.includes('{pairNote}')) {
@@ -2171,9 +2175,21 @@ const DOW_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Frid
 
 // Riders ticked for a weekday. With a date, every-other-week riders are left out on their off weeks.
 function getRidersForDow(dow, date) {
-  const ids = (state.riderDays || {})[RIDER_DAY_KEYS[dow]] || [];
-  return ids.filter(id => !date || riderOnWeek(dow, id, date))
-    .map(id => (state.people || []).find(p => p.id === id)).filter(Boolean);
+  const ids = ((state.riderDays || {})[RIDER_DAY_KEYS[dow]] || []).filter(id => !date || riderOnWeek(dow, id, date));
+  // Temporary riders covering this date (request rakgy94)
+  if (date) getTempRidersOn(date).forEach(t => { if (!ids.includes(t.id)) ids.push(t.id); });
+  return ids.map(id => (state.people || []).find(p => p.id === id)).filter(Boolean);
+}
+
+// Temporary riders: state.riderTemp = { t<time>: { id, from: 'YYYY-MM-DD', to: 'YYYY-MM-DD' } }
+function getTempRidersOn(date) {
+  const iso = toISODate(date);
+  return Object.values(state.riderTemp || {}).filter(t => t && t.id && t.from && t.to && t.from <= iso && iso <= t.to);
+}
+
+function tempRiderUntil(id, date) {
+  const t = getTempRidersOn(date).filter(x => x.id === id).sort((a, b) => b.to.localeCompare(a.to))[0];
+  return t ? t.to : '';
 }
 
 // Every-other-week riders: state.riderBiweekly = { mon: { p<id>: 'YYYY-MM-DD' (a Monday they ride) } }
@@ -2262,7 +2278,7 @@ function renderScratchPlan() {
     <div style="font-size:0.8rem;color:#155e75;">
       <strong>🚶 Riders available ${esc(t.label)}</strong>
       ${btn(`openRiderDays(${t.dow})`, '✏️ Edit')}
-      <div id="plan-riders">${riders.length ? riders.map(p => chip(p.name + (riderAnchor(t.dow, p.id) ? ' (every other wk)' : ''), placed.has(p.id), placed.has(p.id) ? 'Already on a pair card' : 'Not paired yet')).join('') : '<span style="opacity:0.75;font-size:0.78rem;">None set for ' + esc(t.label) + '.</span>'}</div>
+      <div id="plan-riders">${riders.length ? riders.map(p => chip(p.name + (tempRiderUntil(p.id, t.date) && !((state.riderDays || {})[RIDER_DAY_KEYS[t.dow]] || []).includes(p.id) ? ` (temp thru ${shortDateLabel(isoToDate(tempRiderUntil(p.id, t.date))).replace(/^\w+, /, '')})` : riderAnchor(t.dow, p.id) ? ' (every other wk)' : ''), placed.has(p.id), placed.has(p.id) ? 'Already on a pair card' : 'Not paired yet')).join('') : '<span style="opacity:0.75;font-size:0.78rem;">None set for ' + esc(t.label) + '.</span>'}</div>
     </div>
     <div style="font-size:0.8rem;color:#155e75;">
       <strong>🛣️ Routes to cover ${esc(shortDateLabel(t.date))}</strong>
@@ -2350,15 +2366,69 @@ function openRiderDays(dow) {
         </label>${freq}
       </div>`;
   }).join('');
-  planModalShell('rider-days-modal', '🚶 Available riders', 'Who can ride each day, every week or every other week. Repeats until you change it.', `
+  planModalShell('rider-days-modal', '🚶 Available riders', 'Who can ride each day, every week or every other week, plus temporary riders for a date range.', `
       <div style="display:flex;border-bottom:1px solid #e2e8f0;">${tabs}</div>
       <div style="padding:0.4rem 1.1rem 0;display:flex;gap:0.4rem;align-items:center;font-size:0.8rem;color:var(--muted);">
         <span style="flex:1;">${esc(DOW_NAMES[dow])}: <strong id="rider-day-count">${chosen.size}</strong> available</span>
         <button class="btn btn-outline btn-sm" onclick="copyRiderDay(${dow})" style="font-size:0.72rem;padding:0.15rem 0.45rem;">Copy ${esc(DOW_NAMES[dow].slice(0, 3))} to all days</button>
         <button class="btn btn-outline btn-sm" onclick="clearRiderDay(${dow})" style="font-size:0.72rem;padding:0.15rem 0.45rem;color:var(--danger);border-color:var(--danger);">Clear ${esc(DOW_NAMES[dow].slice(0, 3))}</button>
       </div>
-      <div style="overflow-y:auto;padding:0.3rem 1.1rem 0.8rem;">${list || '<div style="color:var(--muted);">No crew members yet.</div>'}</div>
+      <div style="overflow-y:auto;padding:0.3rem 1.1rem 0.8rem;">${list || '<div style="color:var(--muted);">No crew members yet.</div>'}
+        ${tempRidersSection(dow)}
+      </div>
       <div style="padding:0.6rem 1.1rem;border-top:1px solid #e2e8f0;background:#f8fafc;text-align:right;"><button class="btn btn-primary btn-sm" onclick="closePlanModal('rider-days-modal')">Done</button></div>`);
+}
+
+// Temporary riders block inside the Available riders screen (request rakgy94)
+function tempRidersSection(dow) {
+  const todayIso = toISODate(new Date());
+  const entries = Object.entries(state.riderTemp || {})
+    .filter(([, t]) => t && t.id && t.to >= todayIso)
+    .sort(([, a], [, b]) => a.from.localeCompare(b.from));
+  const nameOf = id => ((state.people || []).find(p => p.id === id) || {}).name || '(removed)';
+  const fmt = iso => shortDateLabel(isoToDate(iso));
+  const start = toISODate(getTargetRouteDay().date);
+  const opts = getSortedPeople(state.people || []).map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
+  return `
+    <div id="temp-riders" style="margin-top:0.9rem;padding:0.6rem 0.7rem;background:#fefce8;border:1px solid #fde68a;border-radius:6px;">
+      <div style="font-size:0.88rem;font-weight:700;color:#854d0e;">⏳ Temporary riders</div>
+      <div style="font-size:0.76rem;color:#92400e;margin-bottom:0.35rem;">Available every work day in a date range, on top of the weekly list.</div>
+      ${entries.length ? entries.map(([k, t]) => `
+        <div class="temp-row" style="display:flex;align-items:center;gap:0.5rem;padding:0.25rem 0;font-size:0.88rem;border-bottom:1px solid #fef3c7;">
+          <span style="flex:1;"><strong>${esc(nameOf(t.id))}</strong> · ${esc(fmt(t.from))} – ${esc(fmt(t.to))}</span>
+          <button class="btn btn-danger btn-sm" data-key="${k}" onclick="removeTempRider(this.dataset.key, ${dow})" title="Remove">✕</button>
+        </div>`).join('') : '<div style="font-size:0.82rem;color:var(--muted);">None right now.</div>'}
+      <div style="display:flex;gap:0.35rem;flex-wrap:wrap;align-items:center;margin-top:0.45rem;font-size:0.82rem;">
+        <select id="temp-person" style="flex:1;min-width:140px;width:auto;font-size:0.84rem;padding:0.3rem;"><option value="">— pick crew member —</option>${opts}</select>
+        <input type="date" id="temp-from" value="${start}" style="width:auto;font-size:0.84rem;padding:0.25rem 0.3rem;" />
+        <span>to</span>
+        <input type="date" id="temp-to" value="${start}" style="width:auto;font-size:0.84rem;padding:0.25rem 0.3rem;" />
+        <button class="btn btn-primary btn-sm" onclick="addTempRider(${dow})">+ Add</button>
+      </div>
+    </div>`;
+}
+
+function addTempRider(dow) {
+  const id = parseInt(document.getElementById('temp-person').value, 10);
+  const from = document.getElementById('temp-from').value;
+  const to = document.getElementById('temp-to').value;
+  if (!id) { alert('Pick a crew member.'); return; }
+  if (!from || !to) { alert('Pick the first and last day.'); return; }
+  if (to < from) { alert('The last day is before the first day.'); return; }
+  if (!state.riderTemp) state.riderTemp = {};
+  state.riderTemp['t' + Date.now()] = { id, from, to };
+  saveState();
+  openRiderDays(dow);
+}
+
+function removeTempRider(key, dow) {
+  const t = (state.riderTemp || {})[key];
+  if (!t) return;
+  const name = ((state.people || []).find(p => p.id === t.id) || {}).name || 'this rider';
+  if (!confirm(`Remove ${name} as a temporary rider (${shortDateLabel(isoToDate(t.from))} – ${shortDateLabel(isoToDate(t.to))})?`)) return;
+  delete state.riderTemp[key];
+  saveState();
+  openRiderDays(dow);
 }
 
 function toggleRiderDay(dow, id, on) {
