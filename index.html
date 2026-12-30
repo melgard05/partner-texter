@@ -375,6 +375,24 @@
         <span style="margin-left:auto;font-size:0.85rem;color:var(--muted);" id="pairs-count"></span>
       </div>
 
+      <!-- Scratch Pad — type the day's plan like a notepad, then convert it into pairs -->
+      <div style="background:#ecfeff;border:1px solid #a5f3fc;border-radius:6px;padding:0.6rem 0.75rem;margin-bottom:0.75rem;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.4rem;">
+          <strong style="font-size:0.9rem;color:#155e75;">📝 Scratch Pad</strong>
+          <div style="display:flex;gap:0.3rem;align-items:center;">
+            <span id="scratch-saved" style="font-size:0.72rem;color:#155e75;opacity:0.75;"></span>
+            <button class="btn btn-primary btn-sm" onclick="openScratchReview()" style="font-size:0.8rem;padding:0.25rem 0.7rem;">✨ Convert to Pairs</button>
+            <button class="btn btn-outline btn-sm" onclick="clearScratchPad()" title="Clear the scratch pad" style="font-size:0.75rem;padding:0.2rem 0.5rem;color:var(--danger);border-color:var(--danger);">✕ Clear</button>
+          </div>
+        </div>
+        <textarea id="scratch-pad" rows="5" placeholder="One line per crew, like a notepad — e.g.&#10;Travis - Jeff N&#10;Blake - Becker N route - Lucy&#10;James Sr - RO   (RO = Roll Off)"
+                  oninput="onScratchInput()"
+                  style="width:100%;font-size:0.9rem;padding:0.45rem;border:1px solid #a5f3fc;border-radius:4px;resize:vertical;background:#f8feff;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;"></textarea>
+        <div id="scratch-status" style="font-size:0.72rem;color:#155e75;margin-top:0.3rem;opacity:0.9;">
+          💡 Tap Convert to Pairs to review what it understood before anything changes. No texts are sent.
+        </div>
+      </div>
+
       <!-- Change log — a persistent scratchpad for noting what changed today -->
       <div style="background:#fef9c3;border:1px solid #fde047;border-radius:6px;padding:0.6rem 0.75rem;margin-bottom:0.75rem;">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.4rem;">
@@ -809,7 +827,7 @@ const DB_PATH = 'partnerTexter';
 // it publishes the new build string. Older sessions listening to the
 // same path will then show an "Update available" banner.
 // ═══════════════════════════════════════════════════════════════
-const BUILD = 'v2026.12.29-1';
+const BUILD = 'v2026.12.30-1';
 const BUILD_DB_PATH = DB_PATH + '/currentBuild';
 
 // ═══════════════════════════════════════════════════════════════
@@ -819,6 +837,10 @@ const BUILD_DB_PATH = DB_PATH + '/currentBuild';
 // which marks those requests "Done" in the Request-a-change list.
 // ═══════════════════════════════════════════════════════════════
 const CHANGELOG = [
+  { build: 'v2026.12.30-1', date: '2026-12-30', req: ['ra9temt'], items: [
+    'New 📝 Scratch Pad on the Pairs tab. Type the day\'s plan like a notepad, one line per crew (for example "Travis - Jeff N", "Blake - Becker N route - Lucy" or "James Sr - RO"), then tap ✨ Convert to Pairs. "RO" means Roll Off.',
+    'A review window shows what it understood before anything changes: pairs, alone, routes and trucks. Anything it isn\'t sure about is highlighted for you to pick. Apply sets the pairs and leaves anyone not in your notes unpaired. It never sends texts.',
+  ]},
   { build: 'v2026.12.29-1', date: '2026-12-29', req: ['r94f7xz'], items: [
     'The Change Log now adds a date line (like "── Tue, Dec 29 ──") above the first note written each day, whether you type it or tap ⏱ Timestamp. Later notes that day go under the same date. Notes already in the log stay as they are.',
   ]},
@@ -1274,6 +1296,7 @@ function migrateState(s) {
   if (!s.routeAnchors)     s.routeAnchors     = {};
   if (!s.routeDays)        s.routeDays        = {};  // { routeName: [0..6] }  0=Sun..6=Sat; empty = every day
   if (typeof s.changeLog !== 'string') s.changeLog = '';
+  if (typeof s.scratchPad !== 'string') s.scratchPad = '';
   if (Array.isArray(s.people)) s.people.forEach(p => { if (!('route' in p)) p.route = ''; });
   if (!s._v || s._v < 3) {
     if (s.template && !s.template.includes('{pairNote}')) {
@@ -1638,6 +1661,322 @@ function clearChangeLog() {
   saveState();
   const saved = document.getElementById('change-log-saved');
   if (saved) saved.textContent = 'cleared';
+}
+
+// ═══════════════════════════════════════════════════════════════
+// SCRATCH PAD — type the day's plan like a notepad, then convert it.
+// A smart matcher (no outside AI service) reads each line, matches names to
+// the crew list and route/truck names, and shows a review window. Nothing
+// changes until Apply; Apply replaces the pairings and never sends texts.
+// ═══════════════════════════════════════════════════════════════
+let scratchSaveTimer = null;
+
+function onScratchInput() {
+  const ta = document.getElementById('scratch-pad');
+  if (!ta) return;
+  state.scratchPad = ta.value;
+  const saved = document.getElementById('scratch-saved');
+  if (saved) saved.textContent = 'typing…';
+  clearTimeout(scratchSaveTimer);
+  scratchSaveTimer = setTimeout(() => {
+    saveState();
+    if (saved) saved.textContent = 'saved ' + new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+  }, 800);
+}
+
+function clearScratchPad() {
+  if (!(state.scratchPad || '').trim()) return;
+  if (!confirm('Clear the scratch pad?')) return;
+  state.scratchPad = '';
+  const ta = document.getElementById('scratch-pad');
+  if (ta) ta.value = '';
+  saveState();
+  const saved = document.getElementById('scratch-saved');
+  if (saved) saved.textContent = 'cleared';
+}
+
+const NICKNAME_GROUPS = [
+  ['james','jim','jimmy','jamie'], ['joseph','joe','joey'], ['robert','rob','bob','bobby','robbie'],
+  ['michael','mike','mikey'], ['anthony','tony'], ['david','dave'], ['jeffrey','jeff','geoff'],
+  ['william','will','bill','billy'], ['richard','rich','rick','ricky'], ['thomas','tom','tommy'],
+  ['christopher','chris'], ['daniel','dan','danny'], ['matthew','matt'], ['nicholas','nick'],
+  ['steven','stephen','steve'], ['benjamin','ben'], ['andrew','andy','drew'], ['edward','ed','eddie'],
+  ['timothy','tim'], ['kenneth','ken','kenny'], ['ronald','ron'], ['donald','don'], ['gregory','greg'],
+  ['patrick','pat'], ['samuel','sam'], ['alexander','alex'], ['zachary','zach','zack'], ['joshua','josh'],
+  ['nathan','nate','nathaniel'], ['jacob','jake'], ['charles','charlie','chuck'], ['weston','wes'],
+  ['douglas','doug'], ['gerald','jerry'], ['lawrence','larry'], ['raymond','ray'], ['jonathan','jon'],
+];
+const NICKNAMES = {};
+NICKNAME_GROUPS.forEach(g => g.forEach(n => { NICKNAMES[n] = g; }));
+const NAME_SUFFIXES = new Set(['jr', 'sr', 'ii', 'iii', 'iv']);
+const ROUTE_FILLER  = new Set(['route', 'rt', 'rte']);
+
+function normWords(str) {
+  return (str || '').toLowerCase().replace(/[.,'’()#:]/g, ' ').split(/\s+/).filter(Boolean);
+}
+
+// Crew members matching a piece of a line, e.g. "jeff n", "Jim jr", "Tony".
+// Returns the best-scoring people (one = a match, several = ask, none = not a name).
+function matchCrew(text) {
+  const q = normWords(text);
+  const qSuf = q.filter(w => NAME_SUFFIXES.has(w));
+  const qWords = q.filter(w => !NAME_SUFFIXES.has(w));
+  if (!qWords.length) return [];
+  const firstScore = (qw, nw) => qw === nw ? 2
+    : (NICKNAMES[qw] && NICKNAMES[qw].includes(nw)) ? 1
+    : (qw.length >= 3 && nw.startsWith(qw)) ? 1 : 0;
+  const hits = [];
+  (state.people || []).forEach(p => {
+    const all = normWords(p.name);
+    const suf = all.filter(w => NAME_SUFFIXES.has(w));
+    const words = all.filter(w => !NAME_SUFFIXES.has(w));
+    if (!words.length || qSuf.some(x => !suf.includes(x))) return;
+    let score = firstScore(qWords[0], words[0]);
+    const rest = words.slice(1);
+    if (!score) {
+      // A last name on its own, e.g. "Nelson"
+      if (qWords.length === 1 && rest.includes(qWords[0])) score = 1; else return;
+    } else {
+      for (const t of qWords.slice(1)) {
+        const i = rest.findIndex(x => x === t || (t.length === 1 && x[0] === t) || (t.length >= 3 && x.startsWith(t)));
+        if (i < 0) return;
+        rest.splice(i, 1);
+      }
+    }
+    if (qSuf.length) score += 1;
+    if (q.join(' ') === all.join(' ')) score += 2;
+    hits.push({ p, score });
+  });
+  if (!hits.length) return [];
+  const best = Math.max(...hits.map(h => h.score));
+  return hits.filter(h => h.score === best).map(h => h.p);
+}
+
+// Routes or trucks matching a piece of a line, e.g. "Becker N route" → "Becker Rec N SL".
+function matchNames(text, list, preferFn) {
+  const q = normWords(text).filter(w => !ROUTE_FILLER.has(w));
+  if (!q.length) return [];
+  let hits = (list || []).filter(name => {
+    const toks = normWords(name);
+    return q.every(t => toks.some(x => x === t || (t.length >= 3 && x.startsWith(t))));
+  });
+  if (hits.length > 1) {
+    const exact = hits.filter(n => normWords(n).join(' ') === q.join(' '));
+    if (exact.length === 1) return exact;
+    if (preferFn) { const pref = hits.filter(preferFn); if (pref.length) hits = pref; }
+  }
+  return hits;
+}
+
+const ALONE_WORDS = /^(alone|solo|by himself|by herself|himself|herself|by self)$/i;
+const ROLL_OFF_WORDS = /^(ro|roll[\s-]?offs?|rolloffs?)$/i;
+
+// Read one line of the scratch pad into crew, route, truck and leftover note text.
+function parseScratchLine(raw) {
+  const line = raw.replace(/^\s*(?:[•*]|\d+[.)])\s*/, '').replace(/^\s*-\s+/, '').trim();
+  const parts = line.split(/\s+[-–—]+\s*|\s*[-–—]+\s+|\s+w\/\s*|\s*[&,+\/]\s*|\s+and\s+|\s+with\s+/i)
+                    .map(x => x.trim()).filter(Boolean);
+  const td = getTargetRouteDay();
+  const week = getCurrentWeekMonday();
+  const res = { raw, crew: [], routes: null, trucks: null, notes: [], alone: false };
+  parts.forEach(part => {
+    if (ALONE_WORDS.test(part)) { res.alone = true; return; }
+    // "RO" (and "roll off", "roll-off") means Roll Off. Use a Roll Off route or truck if one
+    // exists; otherwise keep it as the note "Roll Off". Checked before names so "RO" is never a person.
+    if (ROLL_OFF_WORDS.test(part)) {
+      const rr = matchNames('Roll Off', state.routes);
+      const rt = matchNames('Roll Off', state.trucks);
+      if (rr.length && !res.routes) res.routes = { text: part, matches: rr };
+      else if (rt.length && !res.trucks) res.trucks = { text: part, matches: rt };
+      else res.notes.push('Roll Off');
+      return;
+    }
+    const people = matchCrew(part);
+    if (people.length) { res.crew.push({ text: part, matches: people.map(p => p.id) }); return; }
+    const routes = matchNames(part, state.routes, r => isRouteActive(r, week) && isRouteOnDay(r, td.dow));
+    if (routes.length && !res.routes) { res.routes = { text: part, matches: routes }; return; }
+    const trucks = matchNames(part, state.trucks);
+    if (trucks.length && !res.trucks) { res.trucks = { text: part, matches: trucks }; return; }
+    res.notes.push(part);
+  });
+  return res;
+}
+
+function parseScratchPad(text) {
+  return (text || '').split('\n').filter(l => l.trim() && !/^[\s—–\-=_*•.]+$/.test(l)).map(parseScratchLine);
+}
+
+// ── Review window ──
+function openScratchReview() {
+  const ta = document.getElementById('scratch-pad');
+  const text = ta ? ta.value : (state.scratchPad || '');
+  const rows = parseScratchPad(text);
+  if (!rows.length) { alert('Type the day\'s plan in the Scratch Pad first — one line per crew.'); ta && ta.focus(); return; }
+
+  const people = getSortedPeople(state.people || []);
+  const routes = [...(state.routes || [])].sort((a, b) => a.localeCompare(b));
+  const trucks = [...(state.trucks || [])].sort((a, b) => a.localeCompare(b));
+  const personOpts = (selected, best, includeAlone) => {
+    const bestSet = new Set(best || []);
+    const opt = p => `<option value="${p.id}" ${String(selected) === String(p.id) ? 'selected' : ''}>${esc(p.name)}</option>`;
+    let h = includeAlone
+      ? `<option value="${ALONE}" ${selected === ALONE ? 'selected' : ''}>🧍 Alone</option>`
+      : `<option value="">— pick crew member —</option>`;
+    if (best && best.length > 1) {
+      h += `<optgroup label="Best matches">${people.filter(p => bestSet.has(p.id)).map(opt).join('')}</optgroup><optgroup label="Everyone">`;
+      h += people.filter(p => !bestSet.has(p.id)).map(opt).join('') + '</optgroup>';
+    } else h += people.map(opt).join('');
+    return h;
+  };
+  const listOpts = (list, selected, blankLabel) => `<option value="">${blankLabel}</option>` +
+    list.map(n => `<option value="${esc(n)}" ${n === selected ? 'selected' : ''}>${esc(n)}</option>`).join('');
+  const sel = 'font-size:0.85rem;padding:0.3rem 0.4rem;width:auto;';
+  const warnStyle = 'background:#fef3c7;border-color:#f59e0b;';
+
+  const body = rows.map((r, i) => {
+    const a = r.crew[0], b = r.crew[1];
+    const aId = a && a.matches.length === 1 ? a.matches[0] : '';
+    const bId = b ? (b.matches.length === 1 ? b.matches[0] : '') : ALONE;
+    const route = r.routes && r.routes.matches.length === 1 ? r.routes.matches[0] : '';
+    const existingTruck = aId ? ((state.pairData || {})[aId] || {}).truck || '' : '';
+    const truck = r.trucks && r.trucks.matches.length === 1 ? r.trucks.matches[0] : (existingTruck && trucks.includes(existingTruck) ? existingTruck : '');
+    const noCrew = !r.crew.length;
+    const flags = [];
+    if (noCrew) flags.push('No crew name found — skipped. Uncheck Skip and pick someone to use it.');
+    if (a && a.matches.length > 1) flags.push(`"${a.text}" matches more than one person — pick one.`);
+    if (b && b.matches.length > 1) flags.push(`"${b.text}" matches more than one person — pick one.`);
+    if (r.crew.length > 2) flags.push(`More than 2 crew names on this line (${r.crew.map(c => c.text).join(', ')}) — only the first 2 are used.`);
+    if (r.routes && r.routes.matches.length > 1) flags.push(`"${r.routes.text}" matches several routes — pick one.`);
+    if (r.trucks && r.trucks.matches.length > 1) flags.push(`"${r.trucks.text}" matches several trucks — pick one.`);
+    if (r.notes.length) flags.push(`Kept as a note: ${r.notes.map(n => '"' + n + '"').join(', ')}.`);
+    return `
+      <div class="scratch-row" data-row="${i}" style="border:1px solid #e2e8f0;border-radius:6px;padding:0.5rem 0.6rem;margin-bottom:0.45rem;${noCrew ? 'opacity:0.6;' : ''}">
+        <div style="display:flex;justify-content:space-between;gap:0.5rem;align-items:baseline;margin-bottom:0.35rem;">
+          <code style="font-size:0.82rem;color:#475569;white-space:pre-wrap;">${esc(r.raw.trim())}</code>
+          <label style="font-size:0.75rem;color:var(--muted);white-space:nowrap;cursor:pointer;">
+            <input type="checkbox" data-f="skip" ${noCrew ? 'checked' : ''} onchange="updateScratchReview()" /> Skip
+          </label>
+        </div>
+        <div style="display:flex;gap:0.35rem;flex-wrap:wrap;align-items:center;">
+          <select data-f="a" onchange="updateScratchReview()" style="${sel}flex:1;min-width:130px;${aId ? '' : warnStyle}">${personOpts(aId, a && a.matches)}</select>
+          <span style="color:#6366f1;">↔</span>
+          <select data-f="b" onchange="updateScratchReview()" style="${sel}flex:1;min-width:130px;${b && b.matches.length !== 1 ? warnStyle : ''}">${personOpts(bId, b && b.matches, true)}</select>
+        </div>
+        <div style="display:flex;gap:0.35rem;flex-wrap:wrap;margin-top:0.35rem;">
+          <select data-f="route" onchange="updateScratchReview()" style="${sel}flex:1;min-width:130px;${r.routes && r.routes.matches.length > 1 ? warnStyle : ''}">${listOpts(routes, route, '— no route —')}</select>
+          <select data-f="truck" style="${sel}flex:0 1 auto;min-width:110px;${r.trucks && r.trucks.matches.length > 1 ? warnStyle : ''}">${listOpts(trucks, truck, '— no truck —')}</select>
+          <input data-f="note" type="text" value="${esc(r.notes.join(' · '))}" placeholder="Note / assignment…" style="${sel}flex:1;min-width:120px;" />
+        </div>
+        ${flags.length ? `<div style="font-size:0.75rem;color:#92400e;margin-top:0.3rem;">${flags.map(esc).join('<br>')}</div>` : ''}
+      </div>`;
+  }).join('');
+
+  let modal = document.getElementById('scratch-modal');
+  if (!modal) {
+    modal = document.createElement('div');
+    modal.id = 'scratch-modal';
+    modal.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.5);display:flex;align-items:center;justify-content:center;z-index:9999;padding:1rem;';
+    modal.onclick = (e) => { if (e.target === modal) closeScratchReview(); };
+    document.body.appendChild(modal);
+  }
+  modal.innerHTML = `
+    <div style="background:#fff;border-radius:10px;max-width:640px;width:100%;max-height:90vh;display:flex;flex-direction:column;box-shadow:0 10px 40px rgba(0,0,0,0.3);overflow:hidden;">
+      <div style="background:#155e75;color:#fff;padding:0.85rem 1.1rem;display:flex;align-items:center;justify-content:space-between;gap:0.5rem;">
+        <div>
+          <div style="font-size:1.1rem;font-weight:700;">✨ Review before applying</div>
+          <div style="font-size:0.78rem;opacity:0.9;">Fix anything highlighted. Apply replaces the current pairings. No texts are sent.</div>
+        </div>
+        <button onclick="closeScratchReview()" style="background:rgba(255,255,255,0.15);border:none;color:#fff;font-size:1.1rem;width:2rem;height:2rem;border-radius:4px;cursor:pointer;">✕</button>
+      </div>
+      <div style="overflow-y:auto;padding:0.75rem 1.1rem;">
+        ${body}
+        <div id="scratch-summary" style="font-size:0.85rem;margin-top:0.5rem;"></div>
+      </div>
+      <div style="padding:0.7rem 1.1rem;border-top:1px solid #e2e8f0;display:flex;justify-content:flex-end;gap:0.5rem;">
+        <button class="btn btn-outline btn-sm" onclick="closeScratchReview()">Cancel</button>
+        <button class="btn btn-primary btn-sm" id="scratch-apply" onclick="applyScratchReview()">✅ Apply to pairs</button>
+      </div>
+    </div>`;
+  modal.style.display = 'flex';
+  updateScratchReview();
+}
+
+function closeScratchReview() {
+  const m = document.getElementById('scratch-modal');
+  if (m) m.style.display = 'none';
+}
+
+// Read the review window's rows as they are now.
+function readScratchRows() {
+  return Array.from(document.querySelectorAll('#scratch-modal .scratch-row')).map(el => {
+    const f = name => el.querySelector(`[data-f="${name}"]`);
+    const toId = v => (v === ALONE || v === '') ? v : parseInt(v, 10);
+    return {
+      skip: f('skip').checked,
+      a: toId(f('a').value), b: toId(f('b').value),
+      route: f('route').value, truck: f('truck').value, note: f('note').value.trim(),
+    };
+  });
+}
+
+function checkScratchRows(rows) {
+  const errors = [];
+  const used = new Map();
+  const routeCount = {};
+  const nameOf = id => ((state.people || []).find(p => p.id === id) || {}).name || '?';
+  rows.forEach((r, i) => {
+    if (r.skip) return;
+    const n = i + 1;
+    if (!r.a) { errors.push(`Line ${n}: pick a crew member.`); return; }
+    if (r.b === '') { errors.push(`Line ${n}: pick a partner or Alone.`); return; }
+    if (r.b !== ALONE && r.b === r.a) { errors.push(`Line ${n}: ${nameOf(r.a)} can't be paired with themselves.`); return; }
+    [r.a, r.b].forEach(id => {
+      if (id === ALONE) return;
+      if (used.has(id)) errors.push(`${nameOf(id)} is on line ${used.get(id)} and line ${n}.`);
+      else used.set(id, n);
+    });
+    if (r.route) routeCount[r.route] = (routeCount[r.route] || 0) + (r.b === ALONE ? 1 : 2);
+  });
+  Object.entries(routeCount).forEach(([rt, c]) => { if (c > 2) errors.push(`Route "${rt}" has ${c} people — the limit is 2.`); });
+  const left = getSortedPeople(state.people || []).filter(p => !used.has(p.id));
+  return { errors, left, usedCount: used.size };
+}
+
+function updateScratchReview() {
+  const rows = readScratchRows();
+  document.querySelectorAll('#scratch-modal .scratch-row').forEach((el, i) => { el.style.opacity = rows[i].skip ? '0.6' : '1'; });
+  const { errors, left } = checkScratchRows(rows);
+  const pairs = rows.filter(r => !r.skip && r.a && r.b && r.b !== ALONE).length;
+  const alone = rows.filter(r => !r.skip && r.a && r.b === ALONE).length;
+  const sum = document.getElementById('scratch-summary');
+  if (sum) sum.innerHTML = `
+    <div><strong>${pairs}</strong> pair${pairs !== 1 ? 's' : ''} · <strong>${alone}</strong> alone</div>
+    ${left.length ? `<div style="color:#475569;margin-top:0.25rem;">Not in your notes — will be unpaired: ${left.map(p => esc(p.name)).join(', ')}</div>` : ''}
+    ${errors.length ? `<div style="color:#b91c1c;margin-top:0.35rem;">${errors.map(e => '⚠ ' + esc(e)).join('<br>')}</div>` : ''}`;
+  const btn = document.getElementById('scratch-apply');
+  if (btn) btn.disabled = !!errors.length || !(pairs + alone);
+}
+
+function applyScratchReview() {
+  const rows = readScratchRows();
+  const { errors, left } = checkScratchRows(rows);
+  if (errors.length) { updateScratchReview(); return; }
+  const pairs = {}, data = {};
+  let pairCount = 0, aloneCount = 0;
+  rows.forEach(r => {
+    if (r.skip || !r.a) return;
+    const pd = { day: '', truck: r.truck, route: r.route, note: r.note };
+    if (r.b === ALONE) { pairs[r.a] = ALONE; data[r.a] = { ...pd }; aloneCount++; }
+    else { pairs[r.a] = r.b; pairs[r.b] = r.a; data[r.a] = { ...pd }; data[r.b] = { ...pd }; pairCount++; }
+  });
+  state.pairs = pairs;
+  state.pairData = data;   // everyone not in the notes is unpaired with no truck/route/note
+  saveState();
+  closeScratchReview();
+  renderPairs();
+  renderPeopleTable();
+  const st = document.getElementById('scratch-status');
+  if (st) st.innerHTML = `✅ Applied: ${pairCount} pair${pairCount !== 1 ? 's' : ''}, ${aloneCount} alone${left.length ? `, ${left.length} unpaired` : ''}. Check the cards, then Send or Save Revision.`;
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -3432,6 +3771,10 @@ function renderPairs() {
   const logTa = document.getElementById('change-log');
   if (logTa && document.activeElement !== logTa && logTa.value !== (state.changeLog || '')) {
     logTa.value = state.changeLog || '';
+  }
+  const padTa = document.getElementById('scratch-pad');
+  if (padTa && document.activeElement !== padTa && padTa.value !== (state.scratchPad || '')) {
+    padTa.value = state.scratchPad || '';
   }
 
   // Update the label describing what's being shown, and sync the override checkboxes.

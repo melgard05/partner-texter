@@ -149,6 +149,62 @@ const check = (ok, msg) => { if (!ok) failures.push(msg); console.log((ok ? '  â
   check(await logValue() === '7:00 AM â€” ', 'deleting text never adds a date');
   await page.evaluate(() => { state.changeLog = ''; document.getElementById('change-log').value = ''; changeLogPrev = ''; });
 
+  console.log('Scratch Pad');
+  await page.evaluate(() => {
+    const names = ['Travis Murphy','Jeff Nelson','Robert Smith','Dave Olson','Troy Hanson','Austin Berg','Blake Moen',
+      'Lucy Field','Jason Lee','Joe Kantrud','James Jr Peterson','Ryan Kopp','Weston Hall','Tony Wick','Jake Sauer',
+      'Shawn Lafountain','James Sr Peterson','Zed Extra'];
+    state.people = names.map((n, i) => ({ id: 100 + i, name: n, phone: '+1218555' + String(1000 + i), route: '' }));
+    state.pairs = { 116: 117, 117: 116 }; state.pairData = { 116: { truck: 'Old', route: 'Old', note: 'old' } };
+    if (!state.routes.includes('Becker Rec N SL')) state.routes.push('Becker Rec N SL');
+    renderPairs();
+  });
+  const casey = ['Travis  - jeff n','Robert -dave','Troy - austin','Blake - Becker N route - Lucy','Jason - joe k',
+                 'Jim jr - ryan','Weston - Tony','Jake - Shawn','James Sr - Roll Off'].join('\n');
+  await page.fill('#scratch-pad', casey);
+  check(await page.evaluate(() => state.scratchPad.startsWith('Travis')), 'scratch pad text is saved as you type');
+  const parsed = await page.evaluate(() => parseScratchPad(state.scratchPad).map(r => ({
+    crew: r.crew.map(c => c.matches.map(id => state.people.find(p => p.id === id).name)),
+    route: r.routes && r.routes.matches, notes: r.notes })));
+  const names = parsed.map(r => r.crew.map(m => m.length === 1 ? m[0] : '?' + m.join('|')).join(' + '));
+  check(names[0] === 'Travis Murphy + Jeff Nelson', 'matches "jeff n" to Jeff Nelson (' + names[0] + ')');
+  check(names[1] === 'Robert Smith + Dave Olson', 'matches "Robert -dave" (' + names[1] + ')');
+  check(names[3] === 'Blake Moen + Lucy Field' && JSON.stringify(parsed[3].route) === '["Becker Rec N SL"]', 'Blake + Lucy on route Becker Rec N SL');
+  check(names[4] === 'Jason Lee + Joe Kantrud', 'matches "joe k" to Joe Kantrud');
+  check(names[5] === 'James Jr Peterson + Ryan Kopp', '"Jim jr" is James Jr, not James Sr (' + names[5] + ')');
+  check(names[6] === 'Weston Hall + Tony Wick', 'Weston + Tony');
+  check(names[8] === 'James Sr Peterson' && parsed[8].notes[0] === 'Roll Off', 'James Sr alone with note "Roll Off"');
+  check(await page.evaluate(() => matchCrew('Jim').length) === 2, 'plain "Jim" with two Jameses asks which one');
+  const ro = await page.evaluate(() => ['James Sr - RO', 'James Sr - ro', 'James Sr - roll-off'].map(l => {
+    const r = parseScratchLine(l); return r.crew.length + ':' + r.notes.join('|'); }));
+  check(ro.every(x => x === '1:Roll Off'), '"RO", "ro" and "roll-off" all mean Roll Off (' + ro.join(', ') + ')');
+
+  await page.click('button[onclick="openScratchReview()"]');
+  check(await page.isVisible('#scratch-modal'), 'Convert to Pairs opens the review window');
+  const summary = await page.textContent('#scratch-summary');
+  check(/8 pairs/.test(summary) && /1 alone/.test(summary) && /Zed Extra/.test(summary), 'review shows 8 pairs, 1 alone, and who will be unpaired');
+  check(await page.evaluate(() => !state.pairs[100]), 'nothing changes before Apply');
+  await page.click('#scratch-apply');
+  const after = await page.evaluate(() => ({
+    travis: state.pairs[100], jeff: state.pairs[101], jamesSr: state.pairs[116], zed: state.pairs[117],
+    blakeRoute: state.pairData[106] && state.pairData[106].route, lucyRoute: state.pairData[107] && state.pairData[107].route,
+    srNote: state.pairData[116] && state.pairData[116].note, zedData: state.pairData[117], cards: document.querySelectorAll('.pair-card').length,
+  }));
+  check(after.travis === 101 && after.jeff === 100, 'Apply pairs Travis with Jeff');
+  check(after.blakeRoute === 'Becker Rec N SL' && after.lucyRoute === 'Becker Rec N SL', 'Apply puts Blake and Lucy on Becker Rec N SL');
+  check(after.jamesSr === (await page.evaluate(() => ALONE)) && after.srNote === 'Roll Off', 'Apply sets James Sr alone with note Roll Off');
+  check(!after.zed && !after.zedData, 'Apply leaves people not in the notes unpaired with no old route or note');
+  check(!(await page.isVisible('#scratch-modal')), 'review window closes after Apply');
+
+  await page.fill('#scratch-pad', 'Travis - Jeff\nJeff - Robert');
+  await page.click('button[onclick="openScratchReview()"]');
+  check(await page.isDisabled('#scratch-apply') && /line 1 and line 2/.test(await page.textContent('#scratch-summary')), 'someone on two lines blocks Apply with a clear message');
+  await page.evaluate(() => closeScratchReview());
+  await page.fill('#scratch-pad', 'Wednesday 12-30-26 plan\nTravis - Jeff');
+  await page.click('button[onclick="openScratchReview()"]');
+  check(await page.isChecked('#scratch-modal .scratch-row[data-row="0"] [data-f="skip"]'), 'a heading line with no crew names is skipped');
+  await page.evaluate(() => closeScratchReview());
+
   console.log('Change requests');
   await page.evaluate(() => toggleChangeRequests(true));
   check(await page.isVisible('#cr-body'), 'Request a change panel opens');
