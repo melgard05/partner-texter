@@ -836,7 +836,7 @@ const DB_PATH = 'partnerTexter';
 // it publishes the new build string. Older sessions listening to the
 // same path will then show an "Update available" banner.
 // ═══════════════════════════════════════════════════════════════
-const BUILD = 'v2026.12.30-7';
+const BUILD = 'v2026.12.30-8';
 const BUILD_DB_PATH = DB_PATH + '/currentBuild';
 
 // ═══════════════════════════════════════════════════════════════
@@ -846,6 +846,9 @@ const BUILD_DB_PATH = DB_PATH + '/currentBuild';
 // which marks those requests "Done" in the Request-a-change list.
 // ═══════════════════════════════════════════════════════════════
 const CHANGELOG = [
+  { build: 'v2026.12.30-8', date: '2026-12-30', req: [], items: [
+    'Blake Rasmussen is set as an available rider every other Monday, starting Monday, Jan 4.',
+  ]},
   { build: 'v2026.12.30-7', date: '2026-12-30', req: ['raceoo4'], items: [
     'The ⭐ Drivers needing a rider list is now one ranked list for each weekday, Monday to Friday, instead of by season. Each day started as a copy of the Winter list. Tap ✏️ Edit to change any day.',
     'In the review window, a line with only a driver\'s name now comes up with Skip already ticked. A line like "James Sr - Roll Off" still runs alone.',
@@ -1424,6 +1427,21 @@ function migrateState(s) {
     ['mon', 'tue', 'wed', 'thu', 'fri'].forEach(k => { s.riderPriority[k] = Array.isArray(old[k]) ? old[k].slice() : winter.slice(); });
     delete s.seasonStarts;
     s._v = 8;
+  }
+  // v9: Kelly (Dec 30): Blake Rasmussen rides every other Monday, starting Jan 4, 2027.
+  if (!s._v || s._v < 9) {
+    const hits = (s.people || []).filter(p => /blake/i.test(p.name || '') && /rasmussen/i.test(p.name || ''));
+    if (hits.length === 1) {
+      const id = hits[0].id;
+      if (!s.riderDays || typeof s.riderDays !== 'object' || Array.isArray(s.riderDays)) s.riderDays = {};
+      const mon = Array.isArray(s.riderDays.mon) ? s.riderDays.mon : [];
+      if (!mon.includes(id)) mon.push(id);
+      s.riderDays.mon = mon;
+      if (!s.riderBiweekly || typeof s.riderBiweekly !== 'object' || Array.isArray(s.riderBiweekly)) s.riderBiweekly = {};
+      if (!s.riderBiweekly.mon || typeof s.riderBiweekly.mon !== 'object') s.riderBiweekly.mon = {};
+      s.riderBiweekly.mon['p' + id] = '2027-01-04';
+    }
+    s._v = 9;
   }
   return s;
 }
@@ -2274,7 +2292,9 @@ function openRiderDays(dow) {
     return `<button data-dow="${d}" onclick="openRiderDays(${d})" style="flex:1;padding:0.45rem 0.2rem;border:none;border-bottom:3px solid ${on ? '#155e75' : 'transparent'};background:${on ? '#ecfeff' : '#fff'};font-weight:${on ? 700 : 500};cursor:pointer;font-size:0.85rem;">${DOW_NAMES[d].slice(0, 3)}${n ? ` <span style="color:#0e7490;">(${n})</span>` : ''}</button>`;
   }).join('');
   const chosen = new Set(((state.riderDays || {})[RIDER_DAY_KEYS[dow]] || []));
-  const targetDate = getTargetRouteDay().date;
+  // The next time this weekday comes up, on or after the day being paired
+  const targetDate = new Date(getTargetRouteDay().date);
+  while (targetDate.getDay() !== dow) targetDate.setDate(targetDate.getDate() + 1);
   const list = getSortedPeople(state.people || []).map(p => {
     const on = chosen.has(p.id);
     const anchor = riderAnchor(dow, p.id);
@@ -2286,7 +2306,7 @@ function openRiderDays(dow) {
           </select>
           ${anchor ? `<span style="color:var(--muted);">from</span>
           <input type="date" class="rider-anchor" value="${anchor}" onchange="setRiderAnchor(${dow}, ${p.id}, this.value)" title="A Monday they ride" style="width:auto;font-size:0.8rem;padding:0.15rem 0.25rem;" />
-          <span style="color:${riderOnWeek(dow, p.id, targetDate) ? '#166534' : '#b45309'};white-space:nowrap;">${riderOnWeek(dow, p.id, targetDate) ? '✓ rides' : '✗ off'} week of ${esc(shortDateLabel(mondayOf(targetDate)))}</span>` : ''}
+          <span style="color:${riderOnWeek(dow, p.id, targetDate) ? '#166534' : '#b45309'};white-space:nowrap;">${riderOnWeek(dow, p.id, targetDate) ? '✓ rides' : '✗ off'} ${esc(shortDateLabel(targetDate))}</span>` : ''}
         </span>` : '';
     return `
       <div class="rider-line" style="display:flex;align-items:center;gap:0.5rem;padding:0.35rem 0;border-bottom:1px solid #f1f5f9;font-size:0.92rem;flex-wrap:wrap;">

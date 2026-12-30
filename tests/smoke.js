@@ -308,7 +308,7 @@ const check = (ok, msg) => { if (!ok) failures.push(msg); console.log((ok ? '  â
     const m = migrateState({ _v: 7, people: [], routes: [], trucks: [], pairs: {}, riderPriority: { winter: [104, 100], summer: [106] }, seasonStarts: { winter: '12-01' } });
     return { p: JSON.stringify(m.riderPriority), s: 'seasonStarts' in m, v: m._v };
   });
-  check(mig.p === '{"mon":[104,100],"tue":[104,100],"wed":[104,100],"thu":[104,100],"fri":[104,100]}' && !mig.s && mig.v === 8, 'seasons become weekday lists copied from Winter; season lists and dates removed');
+  check(mig.p === '{"mon":[104,100],"tue":[104,100],"wed":[104,100],"thu":[104,100],"fri":[104,100]}' && !mig.s && mig.v >= 8, 'seasons become weekday lists copied from Winter; season lists and dates removed');
   const tdow = await page.evaluate(() => { state.riderPriority = {}; renderScratchPlan(); return getTargetRouteDay().dow; });
   await page.click('#scratch-plan button[onclick^="openRiderPriority"]');
   check(await page.evaluate(d => document.querySelector(`#rider-priority-modal button[data-dow="${d}"]`).style.fontWeight === '700', tdow), 'priority screen opens on the day being paired');
@@ -348,13 +348,13 @@ const check = (ok, msg) => { if (!ok) failures.push(msg); console.log((ok ? '  â
   await page.selectOption('#rider-days-modal .rider-freq[data-id="106"] .rider-every', '2');
   const rkey = await page.evaluate(d => RIDER_DAY_KEYS[d], tinfo.dow);
   check(await page.evaluate(k => state.riderBiweekly[k].p106, rkey) === tinfo.mon, 'every other week starts from this week\'s Monday');
-  check(/rides week of/.test(await page.textContent('#rider-days-modal .rider-freq[data-id="106"]')), 'shows whether they ride the week being paired');
+  check(/âœ“ rides/.test(await page.textContent('#rider-days-modal .rider-freq[data-id="106"]')), 'shows whether they ride the week being paired');
   const nextMon = await page.evaluate(m => { const d = parseLocalDate(m); d.setDate(d.getDate() + 9); return toISODate(d); }, tinfo.mon);
   await page.fill('#rider-days-modal .rider-freq[data-id="106"] .rider-anchor', nextMon);
   await page.dispatchEvent('#rider-days-modal .rider-freq[data-id="106"] .rider-anchor', 'change');
   const expMon = await page.evaluate(m => { const d = parseLocalDate(m); d.setDate(d.getDate() + 7); return toISODate(d); }, tinfo.mon);
   check(await page.evaluate(k => state.riderBiweekly[k].p106, rkey) === expMon, 'a picked date is moved to that week\'s Monday');
-  check(/off week of/.test(await page.textContent('#rider-days-modal .rider-freq[data-id="106"]')), 'now shows as an off week');
+  check(/âœ— off/.test(await page.textContent('#rider-days-modal .rider-freq[data-id="106"]')), 'now shows as an off week');
   await page.click('#rider-days-modal button[onclick^="closePlanModal"]');
   let rt = await page.textContent('#plan-riders');
   check(/Dave Olson/.test(rt) && !/Blake Moen/.test(rt), 'off-week rider is left out of the day\'s list');
@@ -397,6 +397,16 @@ const check = (ok, msg) => { if (!ok) failures.push(msg); console.log((ok ? '  â
   check(cl.a === '' && cl.b === '' && cl.v >= 7, 'older saved data gets both boxes emptied once');
   check(cl.c === 'new note' && cl.d === 'Blake - Lucy', 'notes written after the clear are kept');
   check(await page.evaluate(() => !document.getElementById('scratch-pad').placeholder && !document.getElementById('change-log').placeholder), 'no example text in either box');
+
+  console.log('Blake Rasmussen every other Monday');
+  const br = await page.evaluate(() => {
+    const m = migrateState({ _v: 8, people: [{ id: 42, name: 'Blake Rasmussen' }, { id: 43, name: 'Blake Moen' }], routes: [], trucks: [], pairs: {}, riderDays: { mon: [43] } });
+    state = m;
+    const on = ['2027-01-04', '2027-01-11', '2027-01-18'].map(d => getRidersForDow(1, parseLocalDate(d)).some(p => p.id === 42));
+    return { days: JSON.stringify(m.riderDays.mon), anchor: m.riderBiweekly.mon.p42, on: JSON.stringify(on) };
+  });
+  check(br.days === '[43,42]' && br.anchor === '2027-01-04', 'Blake Rasmussen added to Mondays, every other week from Jan 4');
+  check(br.on === '[true,false,true]', 'he shows Jan 4 and Jan 18, not Jan 11');
 
   console.log('Change requests');
   await page.evaluate(() => toggleChangeRequests(true));
