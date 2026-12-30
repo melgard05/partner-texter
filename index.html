@@ -836,7 +836,7 @@ const DB_PATH = 'partnerTexter';
 // it publishes the new build string. Older sessions listening to the
 // same path will then show an "Update available" banner.
 // ═══════════════════════════════════════════════════════════════
-const BUILD = 'v2026.12.30-6';
+const BUILD = 'v2026.12.30-7';
 const BUILD_DB_PATH = DB_PATH + '/currentBuild';
 
 // ═══════════════════════════════════════════════════════════════
@@ -846,6 +846,11 @@ const BUILD_DB_PATH = DB_PATH + '/currentBuild';
 // which marks those requests "Done" in the Request-a-change list.
 // ═══════════════════════════════════════════════════════════════
 const CHANGELOG = [
+  { build: 'v2026.12.30-7', date: '2026-12-30', req: ['raceoo4'], items: [
+    'The ⭐ Drivers needing a rider list is now one ranked list for each weekday, Monday to Friday, instead of by season. Each day started as a copy of the Winter list. Tap ✏️ Edit to change any day.',
+    'In the review window, a line with only a driver\'s name now comes up with Skip already ticked. A line like "James Sr - Roll Off" still runs alone.',
+    'Available riders can now be set to every week or every other week. For every other week, pick a Monday they ride.',
+  ]},
   { build: 'v2026.12.30-6', date: '2026-12-30', req: [], items: [
     'The Change Log and Scratch Pad were cleared out for a fresh start, and the gray example text in both boxes is gone.',
   ]},
@@ -1330,7 +1335,7 @@ function migrateState(s) {
   if (!s.riderDays || typeof s.riderDays !== 'object' || Array.isArray(s.riderDays)) s.riderDays = {};
   if (!s.coverRoutes || typeof s.coverRoutes !== 'object' || Array.isArray(s.coverRoutes)) s.coverRoutes = {};
   if (!s.riderPriority || typeof s.riderPriority !== 'object' || Array.isArray(s.riderPriority)) s.riderPriority = {};
-  if (!s.seasonStarts || typeof s.seasonStarts !== 'object' || Array.isArray(s.seasonStarts)) s.seasonStarts = {};
+  if (!s.riderBiweekly || typeof s.riderBiweekly !== 'object' || Array.isArray(s.riderBiweekly)) s.riderBiweekly = {};
   if (Array.isArray(s.people)) s.people.forEach(p => { if (!('route' in p)) p.route = ''; });
   if (!s._v || s._v < 3) {
     if (s.template && !s.template.includes('{pairNote}')) {
@@ -1409,6 +1414,16 @@ function migrateState(s) {
     s.changeLog = '';
     s.scratchPad = '';
     s._v = 7;
+  }
+  // v8 (request raceoo4): seasons are gone. The ⭐ priority list becomes one list per
+  // weekday, each starting as a copy of the Winter list; season lists and start dates removed.
+  if (!s._v || s._v < 8) {
+    const old = (s.riderPriority && typeof s.riderPriority === 'object') ? s.riderPriority : {};
+    const winter = Array.isArray(old.winter) ? old.winter.slice() : [];
+    s.riderPriority = {};
+    ['mon', 'tue', 'wed', 'thu', 'fri'].forEach(k => { s.riderPriority[k] = Array.isArray(old[k]) ? old[k].slice() : winter.slice(); });
+    delete s.seasonStarts;
+    s._v = 8;
   }
   return s;
 }
@@ -1836,7 +1851,9 @@ const ROLL_OFF_WORDS = /^(ro|roll[\s-]?offs?|rolloffs?)$/i;
 
 // Read one line of the scratch pad into crew, route, truck and leftover note text.
 function parseScratchLine(raw) {
-  const line = raw.replace(/^\s*(?:[•*]|\d+[.)])\s*/, '').replace(/^\s*-\s+/, '').trim();
+  // "Troy alone" / "Troy solo" with no dash: split the alone word off
+  const line = raw.replace(/^\s*(?:[•*]|\d+[.)])\s*/, '').replace(/^\s*-\s+/, '').trim()
+    .replace(/\s+(alone|solo|by himself|by herself)$/i, ' - $1');
   const parts = line.split(/\s+[-–—]+\s*|\s*[-–—]+\s+|\s+w\/\s*|\s*[&,+\/]\s*|\s+and\s+|\s+with\s+/i)
                     .map(x => x.trim()).filter(Boolean);
   const td = getTargetRouteDay();
@@ -1910,8 +1927,12 @@ function openScratchReview() {
     const existingTruck = aId ? ((state.pairData || {})[aId] || {}).truck || '' : '';
     const truck = r.trucks && r.trucks.matches.length === 1 ? r.trucks.matches[0] : (existingTruck && trucks.includes(existingTruck) ? existingTruck : '');
     const noCrew = !r.crew.length;
+    // Just a driver's name (no partner, route, truck, note or "alone"): skip by default (request raceoo4)
+    const nameOnly = r.crew.length === 1 && !r.routes && !r.trucks && !r.notes.length && !r.alone;
+    const preSkip = noCrew || nameOnly;
     const flags = [];
     if (noCrew) flags.push('No crew name found — skipped. Uncheck Skip and pick someone to use it.');
+    if (nameOnly) flags.push('Only a name on this line — skipped. Uncheck Skip to run them alone.');
     if (a && a.matches.length > 1) flags.push(`"${a.text}" matches more than one person — pick one.`);
     if (b && b.matches.length > 1) flags.push(`"${b.text}" matches more than one person — pick one.`);
     if (r.crew.length > 2) flags.push(`More than 2 crew names on this line (${r.crew.map(c => c.text).join(', ')}) — only the first 2 are used.`);
@@ -1924,11 +1945,11 @@ function openScratchReview() {
       <div class="scratch-row" data-row="${i}"
            data-src-a="${src(a)}" data-src-b="${src(b)}" data-src-route="${src(r.routes)}" data-src-truck="${src(r.trucks)}"
            data-init-a="${esc(String(aId))}" data-init-b="${esc(String(b ? bId : ''))}" data-init-route="${esc(route)}" data-init-truck="${esc(r.trucks && r.trucks.matches.length === 1 ? r.trucks.matches[0] : '')}"
-           style="border:1px solid #e2e8f0;border-radius:6px;padding:0.5rem 0.6rem;margin-bottom:0.45rem;${noCrew ? 'opacity:0.6;' : ''}">
+           style="border:1px solid #e2e8f0;border-radius:6px;padding:0.5rem 0.6rem;margin-bottom:0.45rem;${preSkip ? 'opacity:0.6;' : ''}">
         <div style="display:flex;justify-content:space-between;gap:0.5rem;align-items:baseline;margin-bottom:0.35rem;">
           <code style="font-size:0.82rem;color:#475569;white-space:pre-wrap;">${esc(r.raw.trim())}</code>
           <label style="font-size:0.75rem;color:var(--muted);white-space:nowrap;cursor:pointer;">
-            <input type="checkbox" data-f="skip" ${noCrew ? 'checked' : ''} onchange="updateScratchReview()" /> Skip
+            <input type="checkbox" data-f="skip" ${preSkip ? 'checked' : ''} onchange="updateScratchReview()" /> Skip
           </label>
         </div>
         <div style="display:flex;gap:0.35rem;flex-wrap:wrap;align-items:center;">
@@ -2117,9 +2138,32 @@ const RIDER_DAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const WORK_DOWS = [1, 2, 3, 4, 5];
 const DOW_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
-function getRidersForDow(dow) {
+// Riders ticked for a weekday. With a date, every-other-week riders are left out on their off weeks.
+function getRidersForDow(dow, date) {
   const ids = (state.riderDays || {})[RIDER_DAY_KEYS[dow]] || [];
-  return ids.map(id => (state.people || []).find(p => p.id === id)).filter(Boolean);
+  return ids.filter(id => !date || riderOnWeek(dow, id, date))
+    .map(id => (state.people || []).find(p => p.id === id)).filter(Boolean);
+}
+
+// Every-other-week riders: state.riderBiweekly = { mon: { p<id>: 'YYYY-MM-DD' (a Monday they ride) } }
+// ("p" prefix keeps Firebase from turning the map into an array.)
+function riderAnchor(dow, id) {
+  return ((state.riderBiweekly || {})[RIDER_DAY_KEYS[dow]] || {})['p' + id] || '';
+}
+
+function mondayOf(date) {
+  const d = new Date(date); d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+  return d;
+}
+
+function riderOnWeek(dow, id, date) {
+  const anchor = riderAnchor(dow, id);
+  if (!anchor) return true;
+  const a = parseLocalDate(anchor);
+  if (!a) return true;
+  const weeks = Math.round((mondayOf(date) - mondayOf(a)) / (7 * 86400000));
+  return Math.abs(weeks) % 2 === 0;
 }
 
 function getCoverRoutes(iso) {
@@ -2150,24 +2194,23 @@ function renderScratchPlan() {
   if (!box) return;
   const t = getTargetRouteDay();
   const iso = toISODate(t.date);
-  const riders = getRidersForDow(t.dow);
+  const riders = getRidersForDow(t.dow, t.date);
   const cover = getCoverRoutes(iso);
   const placed = currentlyPlacedIds();
   const used = routesInUse();
   const chip = (txt, done, title) => `<span title="${esc(title || '')}" style="display:inline-block;padding:0.05rem 0.45rem;margin:0.1rem 0.15rem 0.1rem 0;border-radius:10px;font-size:0.78rem;background:${done ? '#dcfce7' : '#fff'};border:1px solid ${done ? '#86efac' : '#a5f3fc'};color:${done ? '#166534' : '#0f172a'};">${done ? '✓ ' : ''}${esc(txt)}</span>`;
   const btn = (fn, label) => `<button class="btn btn-outline btn-sm" onclick="${fn}" style="font-size:0.72rem;padding:0.1rem 0.45rem;margin-left:0.3rem;">${label}</button>`;
-  const season = getSeasonFor(t.date);
-  const prio = getPriorityDrivers(season);
+  const prio = getPriorityDrivers(t.dow);
   box.innerHTML = `
     <div style="font-size:0.8rem;color:#155e75;">
-      <strong>⭐ Drivers needing a rider</strong> <span style="opacity:0.8;">(${esc(SEASON_NAMES[season])} priority)</span>
-      ${btn(`openRiderPriority('${season}')`, '✏️ Edit')}
-      <div id="plan-priority">${prio.length ? prio.map((p, i) => chip((i + 1) + '. ' + p.name, hasRider(p.id), hasRider(p.id) ? 'Has a rider' : 'No rider yet')).join('') : '<span style="opacity:0.75;font-size:0.78rem;">No priority list for ' + esc(SEASON_NAMES[season]) + ' yet.</span>'}</div>
+      <strong>⭐ Drivers needing a rider ${esc(t.label)}</strong>
+      ${btn(`openRiderPriority(${t.dow})`, '✏️ Edit')}
+      <div id="plan-priority">${prio.length ? prio.map((p, i) => chip((i + 1) + '. ' + p.name, hasRider(p.id), hasRider(p.id) ? 'Has a rider' : 'No rider yet')).join('') : '<span style="opacity:0.75;font-size:0.78rem;">No priority list for ' + esc(t.label) + ' yet.</span>'}</div>
     </div>
     <div style="font-size:0.8rem;color:#155e75;">
-      <strong>🚶 Riders available ${esc(t.label)}</strong> <span style="opacity:0.8;">(every week)</span>
+      <strong>🚶 Riders available ${esc(t.label)}</strong>
       ${btn(`openRiderDays(${t.dow})`, '✏️ Edit')}
-      <div id="plan-riders">${riders.length ? riders.map(p => chip(p.name, placed.has(p.id), placed.has(p.id) ? 'Already on a pair card' : 'Not paired yet')).join('') : '<span style="opacity:0.75;font-size:0.78rem;">None set for ' + esc(t.label) + '.</span>'}</div>
+      <div id="plan-riders">${riders.length ? riders.map(p => chip(p.name + (riderAnchor(t.dow, p.id) ? ' (every other wk)' : ''), placed.has(p.id), placed.has(p.id) ? 'Already on a pair card' : 'Not paired yet')).join('') : '<span style="opacity:0.75;font-size:0.78rem;">None set for ' + esc(t.label) + '.</span>'}</div>
     </div>
     <div style="font-size:0.8rem;color:#155e75;">
       <strong>🛣️ Routes to cover ${esc(shortDateLabel(t.date))}</strong>
@@ -2182,11 +2225,11 @@ function planHintsForReview(rows) {
   const inNotes = new Set();
   const routes = new Set();
   rows.forEach(r => { if (r.skip) return; if (r.a) inNotes.add(r.a); if (r.b && r.b !== ALONE) inNotes.add(r.b); if (r.route) routes.add(r.route); });
-  const missRiders = getRidersForDow(t.dow).filter(p => !inNotes.has(p.id));
+  const missRiders = getRidersForDow(t.dow, t.date).filter(p => !inNotes.has(p.id));
   const missRoutes = getCoverRoutes(toISODate(t.date)).filter(c => !routes.has(c.route));
   const partnered = new Set();
   rows.forEach(r => { if (!r.skip && r.a && r.b && r.b !== ALONE) { partnered.add(r.a); partnered.add(r.b); } });
-  const prio = getPriorityDrivers(getSeasonFor(t.date));
+  const prio = getPriorityDrivers(t.dow);
   const noRider = prio.map((p, i) => ({ p, n: i + 1 })).filter(x => !partnered.has(x.p.id));
   let out = '';
   if (noRider.length) out += `<div style="color:#b45309;margin-top:0.25rem;">⭐ Priority drivers without a rider: ${noRider.map(x => x.n + '. ' + esc(x.p.name)).join(', ')}</div>`;
@@ -2231,12 +2274,29 @@ function openRiderDays(dow) {
     return `<button data-dow="${d}" onclick="openRiderDays(${d})" style="flex:1;padding:0.45rem 0.2rem;border:none;border-bottom:3px solid ${on ? '#155e75' : 'transparent'};background:${on ? '#ecfeff' : '#fff'};font-weight:${on ? 700 : 500};cursor:pointer;font-size:0.85rem;">${DOW_NAMES[d].slice(0, 3)}${n ? ` <span style="color:#0e7490;">(${n})</span>` : ''}</button>`;
   }).join('');
   const chosen = new Set(((state.riderDays || {})[RIDER_DAY_KEYS[dow]] || []));
-  const list = getSortedPeople(state.people || []).map(p => `
-      <label style="display:flex;align-items:center;gap:0.5rem;padding:0.35rem 0;border-bottom:1px solid #f1f5f9;cursor:pointer;font-size:0.92rem;">
-        <input type="checkbox" class="rider-cb" value="${p.id}" ${chosen.has(p.id) ? 'checked' : ''} onchange="toggleRiderDay(${dow}, ${p.id}, this.checked)" />
-        ${esc(p.name)}
-      </label>`).join('');
-  planModalShell('rider-days-modal', '🚶 Available riders', 'Who can ride each day. Repeats every week until you change it.', `
+  const targetDate = getTargetRouteDay().date;
+  const list = getSortedPeople(state.people || []).map(p => {
+    const on = chosen.has(p.id);
+    const anchor = riderAnchor(dow, p.id);
+    const freq = on ? `
+        <span class="rider-freq" data-id="${p.id}" style="display:inline-flex;gap:0.3rem;align-items:center;margin-left:auto;font-size:0.8rem;" onclick="event.stopPropagation()">
+          <select class="rider-every" onchange="setRiderEvery(${dow}, ${p.id}, this.value)" style="width:auto;font-size:0.8rem;padding:0.15rem 0.25rem;">
+            <option value="1" ${anchor ? '' : 'selected'}>Every week</option>
+            <option value="2" ${anchor ? 'selected' : ''}>Every other week</option>
+          </select>
+          ${anchor ? `<span style="color:var(--muted);">from</span>
+          <input type="date" class="rider-anchor" value="${anchor}" onchange="setRiderAnchor(${dow}, ${p.id}, this.value)" title="A Monday they ride" style="width:auto;font-size:0.8rem;padding:0.15rem 0.25rem;" />
+          <span style="color:${riderOnWeek(dow, p.id, targetDate) ? '#166534' : '#b45309'};white-space:nowrap;">${riderOnWeek(dow, p.id, targetDate) ? '✓ rides' : '✗ off'} week of ${esc(shortDateLabel(mondayOf(targetDate)))}</span>` : ''}
+        </span>` : '';
+    return `
+      <div class="rider-line" style="display:flex;align-items:center;gap:0.5rem;padding:0.35rem 0;border-bottom:1px solid #f1f5f9;font-size:0.92rem;flex-wrap:wrap;">
+        <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer;">
+          <input type="checkbox" class="rider-cb" value="${p.id}" ${on ? 'checked' : ''} onchange="toggleRiderDay(${dow}, ${p.id}, this.checked)" />
+          ${esc(p.name)}
+        </label>${freq}
+      </div>`;
+  }).join('');
+  planModalShell('rider-days-modal', '🚶 Available riders', 'Who can ride each day, every week or every other week. Repeats until you change it.', `
       <div style="display:flex;border-bottom:1px solid #e2e8f0;">${tabs}</div>
       <div style="padding:0.4rem 1.1rem 0;display:flex;gap:0.4rem;align-items:center;font-size:0.8rem;color:var(--muted);">
         <span style="flex:1;">${esc(DOW_NAMES[dow])}: <strong id="rider-day-count">${chosen.size}</strong> available</span>
@@ -2251,17 +2311,40 @@ function toggleRiderDay(dow, id, on) {
   if (!state.riderDays) state.riderDays = {};
   const key = RIDER_DAY_KEYS[dow];
   const ids = new Set(state.riderDays[key] || []);
-  if (on) ids.add(id); else ids.delete(id);
+  if (on) ids.add(id); else { ids.delete(id); clearRiderAnchor(dow, id); }
   state.riderDays[key] = [...ids];
   saveState();
-  const c = document.getElementById('rider-day-count'); if (c) c.textContent = ids.size;
-  renderScratchPlan();
+  openRiderDays(dow);
+}
+
+function clearRiderAnchor(dow, id) {
+  const m = (state.riderBiweekly || {})[RIDER_DAY_KEYS[dow]];
+  if (m) delete m['p' + id];
+}
+
+function setRiderAnchor(dow, id, iso) {
+  if (!iso) return;
+  const d = parseLocalDate(iso);
+  if (!d) return;
+  if (!state.riderBiweekly) state.riderBiweekly = {};
+  const key = RIDER_DAY_KEYS[dow];
+  if (!state.riderBiweekly[key]) state.riderBiweekly[key] = {};
+  state.riderBiweekly[key]['p' + id] = toISODate(mondayOf(d));
+  saveState();
+  openRiderDays(dow);
+}
+
+function setRiderEvery(dow, id, v) {
+  if (v === '2') setRiderAnchor(dow, id, toISODate(mondayOf(getTargetRouteDay().date)));
+  else { clearRiderAnchor(dow, id); saveState(); openRiderDays(dow); }
 }
 
 function copyRiderDay(dow) {
   const src = [...((state.riderDays || {})[RIDER_DAY_KEYS[dow]] || [])];
   if (!confirm(`Make every work day's available riders the same as ${DOW_NAMES[dow]} (${src.length})?\n\nThis replaces the other days' lists.`)) return;
-  WORK_DOWS.forEach(d => { state.riderDays[RIDER_DAY_KEYS[d]] = [...src]; });
+  if (!state.riderBiweekly) state.riderBiweekly = {};
+  const srcBi = { ...((state.riderBiweekly || {})[RIDER_DAY_KEYS[dow]] || {}) };
+  WORK_DOWS.forEach(d => { state.riderDays[RIDER_DAY_KEYS[d]] = [...src]; state.riderBiweekly[RIDER_DAY_KEYS[d]] = { ...srcBi }; });
   saveState();
   openRiderDays(dow);
 }
@@ -2269,6 +2352,7 @@ function copyRiderDay(dow) {
 function clearRiderDay(dow) {
   if (!confirm(`Clear all available riders for ${DOW_NAMES[dow]}?`)) return;
   state.riderDays[RIDER_DAY_KEYS[dow]] = [];
+  if (state.riderBiweekly) delete state.riderBiweekly[RIDER_DAY_KEYS[dow]];
   saveState();
   openRiderDays(dow);
 }
@@ -2327,31 +2411,10 @@ function removeCoverRoute(iso, i) {
   openCoverRoutes(iso);
 }
 
-// ── Seasonal priority: drivers who most need a rider, ranked, per season ──
-// state.riderPriority = { spring: [ids in order], summer: […], fall: […], winter: […] }
-// state.seasonStarts  = { spring: 'MM-DD', … } (defaults below); repeats every year.
-const SEASON_KEYS = ['spring', 'summer', 'fall', 'winter'];
-const SEASON_NAMES = { spring: 'Spring', summer: 'Summer', fall: 'Fall', winter: 'Winter' };
-const SEASON_ICONS = { spring: '🌱', summer: '☀️', fall: '🍂', winter: '❄️' };
-const DEFAULT_SEASON_STARTS = { spring: '03-01', summer: '06-01', fall: '09-01', winter: '12-01' };
-const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-
-function seasonStart(key) {
-  const v = (state.seasonStarts || {})[key];
-  return /^\d\d-\d\d$/.test(v || '') ? v : DEFAULT_SEASON_STARTS[key];
-}
-
-// The season a date falls in: the latest season start on or before it (wrapping past New Year).
-function getSeasonFor(date) {
-  const md = String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0');
-  const sorted = SEASON_KEYS.map(k => ({ k, s: seasonStart(k) })).sort((a, b) => a.s.localeCompare(b.s));
-  let cur = sorted[sorted.length - 1].k;
-  sorted.forEach(x => { if (x.s <= md) cur = x.k; });
-  return cur;
-}
-
-function getPriorityDrivers(season) {
-  return ((state.riderPriority || {})[season] || []).map(id => (state.people || []).find(p => p.id === id)).filter(Boolean);
+// ── Priority: drivers who most need a rider, one ranked list per weekday (request raceoo4) ──
+// state.riderPriority = { mon: [ids in order], tue: […], … fri: […] }
+function getPriorityDrivers(dow) {
+  return ((state.riderPriority || {})[RIDER_DAY_KEYS[dow]] || []).map(id => (state.people || []).find(p => p.id === id)).filter(Boolean);
 }
 
 // Paired with a real partner (not alone) on the current cards.
@@ -2361,95 +2424,73 @@ function hasRider(id) {
   return Object.entries(pr).some(([a, b]) => b !== ALONE && parseInt(b, 10) === id && parseInt(a, 10) !== id);
 }
 
-function fmtMonthDay(md) { const [m, d] = md.split('-').map(Number); return MONTH_NAMES[m - 1] + ' ' + d; }
-
-function openRiderPriority(season) {
-  if (!SEASON_KEYS.includes(season)) season = getSeasonFor(getTargetRouteDay().date);
-  const current = getSeasonFor(getTargetRouteDay().date);
-  const tabs = SEASON_KEYS.map(k => {
-    const on = k === season, n = getPriorityDrivers(k).length;
-    return `<button data-season="${k}" onclick="openRiderPriority('${k}')" style="flex:1;padding:0.45rem 0.2rem;border:none;border-bottom:3px solid ${on ? '#155e75' : 'transparent'};background:${on ? '#ecfeff' : '#fff'};font-weight:${on ? 700 : 500};cursor:pointer;font-size:0.85rem;">${SEASON_ICONS[k]} ${SEASON_NAMES[k]}${n ? ` <span style="color:#0e7490;">(${n})</span>` : ''}${k === current ? ' •' : ''}</button>`;
+function openRiderPriority(dow) {
+  if (!WORK_DOWS.includes(dow)) dow = getTargetRouteDay().dow;
+  if (!WORK_DOWS.includes(dow)) dow = 1;
+  const current = getTargetRouteDay().dow;
+  const tabs = WORK_DOWS.map(d => {
+    const on = d === dow, n = getPriorityDrivers(d).length;
+    return `<button data-dow="${d}" onclick="openRiderPriority(${d})" style="flex:1;padding:0.45rem 0.2rem;border:none;border-bottom:3px solid ${on ? '#155e75' : 'transparent'};background:${on ? '#ecfeff' : '#fff'};font-weight:${on ? 700 : 500};cursor:pointer;font-size:0.85rem;">${DOW_NAMES[d].slice(0, 3)}${n ? ` <span style="color:#0e7490;">(${n})</span>` : ''}${d === current ? ' •' : ''}</button>`;
   }).join('');
-  const list = getPriorityDrivers(season);
+  const list = getPriorityDrivers(dow);
   const inList = new Set(list.map(p => p.id));
-  const [sm, sd] = seasonStart(season).split('-').map(Number);
   const rows = list.length ? list.map((p, i) => `
       <div class="prio-row" data-id="${p.id}" style="display:flex;align-items:center;gap:0.4rem;padding:0.35rem 0;border-bottom:1px solid #f1f5f9;font-size:0.92rem;">
         <strong style="width:1.6rem;color:#155e75;">${i + 1}.</strong>
         <span style="flex:1;">${esc(p.name)}</span>
-        <button class="btn btn-outline btn-sm" onclick="movePriority('${season}', ${i}, -1)" ${i === 0 ? 'disabled' : ''} title="Move up">▲</button>
-        <button class="btn btn-outline btn-sm" onclick="movePriority('${season}', ${i}, 1)" ${i === list.length - 1 ? 'disabled' : ''} title="Move down">▼</button>
-        <button class="btn btn-danger btn-sm" onclick="removePriority('${season}', ${i})" title="Remove">✕</button>
+        <button class="btn btn-outline btn-sm" onclick="movePriority(${dow}, ${i}, -1)" ${i === 0 ? 'disabled' : ''} title="Move up">▲</button>
+        <button class="btn btn-outline btn-sm" onclick="movePriority(${dow}, ${i}, 1)" ${i === list.length - 1 ? 'disabled' : ''} title="Move down">▼</button>
+        <button class="btn btn-danger btn-sm" onclick="removePriority(${dow}, ${i})" title="Remove">✕</button>
       </div>`).join('')
-    : `<div style="color:var(--muted);font-size:0.88rem;padding:0.5rem 0;">No drivers on the ${esc(SEASON_NAMES[season])} list yet.</div>`;
+    : `<div style="color:var(--muted);font-size:0.88rem;padding:0.5rem 0;">No drivers on the ${esc(DOW_NAMES[dow])} list yet.</div>`;
   const addOpts = getSortedPeople(state.people || []).filter(p => !inList.has(p.id)).map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
-  planModalShell('rider-priority-modal', '⭐ Drivers needing a rider', 'Top of the list gets a rider first. Each season keeps its own list and comes back every year.', `
+  planModalShell('rider-priority-modal', '⭐ Drivers needing a rider', 'Top of the list gets a rider first. Each weekday keeps its own list, every week.', `
       <div style="display:flex;border-bottom:1px solid #e2e8f0;">${tabs}</div>
-      <div style="padding:0.5rem 1.1rem 0;display:flex;gap:0.4rem;align-items:center;flex-wrap:wrap;font-size:0.82rem;color:#334155;">
-        <span>${esc(SEASON_NAMES[season])} starts</span>
-        <select id="season-month" onchange="setSeasonStart('${season}')" style="width:auto;font-size:0.82rem;padding:0.2rem;">${MONTH_NAMES.map((m, i) => `<option value="${i + 1}" ${i + 1 === sm ? 'selected' : ''}>${m}</option>`).join('')}</select>
-        <input type="number" id="season-day" min="1" max="31" value="${sd}" onchange="setSeasonStart('${season}')" style="width:3.6rem;font-size:0.82rem;padding:0.2rem 0.3rem;" />
-        <span style="color:var(--muted);">and runs until the next season starts.</span>
-        ${season === current ? '<span style="color:#0e7490;font-weight:600;">• In use now</span>' : ''}
-      </div>
       <div style="overflow-y:auto;padding:0.3rem 1.1rem;">${rows}</div>
       <div style="padding:0.75rem 1.1rem;border-top:1px solid #e2e8f0;background:#f8fafc;">
         <div style="display:flex;gap:0.4rem;flex-wrap:wrap;align-items:center;">
           <select id="prio-add" style="flex:1;min-width:160px;width:auto;font-size:0.88rem;padding:0.35rem;"><option value="">— add a driver —</option>${addOpts}</select>
-          <button class="btn btn-primary btn-sm" onclick="addPriority('${season}')">+ Add to bottom</button>
-          <button class="btn btn-outline btn-sm" onclick="copyPriority('${season}')" style="font-size:0.75rem;">Copy to all seasons</button>
+          <button class="btn btn-primary btn-sm" onclick="addPriority(${dow})">+ Add to bottom</button>
+          <button class="btn btn-outline btn-sm" onclick="copyPriority(${dow})" style="font-size:0.75rem;">Copy ${esc(DOW_NAMES[dow].slice(0, 3))} to all days</button>
           <button class="btn btn-outline btn-sm" onclick="closePlanModal('rider-priority-modal')">Done</button>
         </div>
       </div>`);
 }
 
-function savePriority(season, ids) {
+function savePriority(dow, ids) {
   if (!state.riderPriority) state.riderPriority = {};
-  state.riderPriority[season] = ids;
+  state.riderPriority[RIDER_DAY_KEYS[dow]] = ids;
   saveState();
-  openRiderPriority(season);
+  openRiderPriority(dow);
 }
 
-function addPriority(season) {
+function addPriority(dow) {
   const v = parseInt(document.getElementById('prio-add').value, 10);
   if (!v) { alert('Pick a driver to add.'); return; }
-  savePriority(season, [...getPriorityDrivers(season).map(p => p.id), v]);
+  savePriority(dow, [...getPriorityDrivers(dow).map(p => p.id), v]);
 }
 
-function movePriority(season, i, dir) {
-  const ids = getPriorityDrivers(season).map(p => p.id);
+function movePriority(dow, i, dir) {
+  const ids = getPriorityDrivers(dow).map(p => p.id);
   const j = i + dir;
   if (j < 0 || j >= ids.length) return;
   [ids[i], ids[j]] = [ids[j], ids[i]];
-  savePriority(season, ids);
+  savePriority(dow, ids);
 }
 
-function removePriority(season, i) {
-  const list = getPriorityDrivers(season);
-  if (!list[i] || !confirm(`Take ${list[i].name} off the ${SEASON_NAMES[season]} priority list?`)) return;
-  savePriority(season, list.filter((_, k) => k !== i).map(p => p.id));
+function removePriority(dow, i) {
+  const list = getPriorityDrivers(dow);
+  if (!list[i] || !confirm(`Take ${list[i].name} off the ${DOW_NAMES[dow]} priority list?`)) return;
+  savePriority(dow, list.filter((_, k) => k !== i).map(p => p.id));
 }
 
-function copyPriority(season) {
-  const ids = getPriorityDrivers(season).map(p => p.id);
-  if (!confirm(`Make every season's priority list the same as ${SEASON_NAMES[season]} (${ids.length} drivers)?\n\nThis replaces the other seasons' lists.`)) return;
-  SEASON_KEYS.forEach(k => { state.riderPriority[k] = [...ids]; });
+function copyPriority(dow) {
+  const ids = getPriorityDrivers(dow).map(p => p.id);
+  if (!confirm(`Make every weekday's priority list the same as ${DOW_NAMES[dow]} (${ids.length} drivers)?\n\nThis replaces the other days' lists.`)) return;
+  if (!state.riderPriority) state.riderPriority = {};
+  WORK_DOWS.forEach(d => { state.riderPriority[RIDER_DAY_KEYS[d]] = [...ids]; });
   saveState();
-  openRiderPriority(season);
-}
-
-function setSeasonStart(season) {
-  const m = parseInt(document.getElementById('season-month').value, 10);
-  let d = parseInt(document.getElementById('season-day').value, 10);
-  const maxDay = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1];
-  if (!d || d < 1) d = 1; if (d > maxDay) d = maxDay;
-  const md = String(m).padStart(2, '0') + '-' + String(d).padStart(2, '0');
-  const clash = SEASON_KEYS.find(k => k !== season && seasonStart(k) === md);
-  if (clash) { alert(`${SEASON_NAMES[clash]} already starts on ${fmtMonthDay(md)}. Pick another day.`); openRiderPriority(season); return; }
-  if (!state.seasonStarts) state.seasonStarts = {};
-  state.seasonStarts[season] = md;
-  saveState();
-  openRiderPriority(season);
+  openRiderPriority(dow);
 }
 
 // ── Scratch Pad full screen ──

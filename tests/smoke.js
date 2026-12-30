@@ -303,33 +303,70 @@ const check = (ok, msg) => { if (!ok) failures.push(msg); console.log((ok ? '  â
   check(await page.evaluate(i => !state.coverRoutes[i], tgt.iso), 'removing a route to cover works');
   await page.evaluate(() => { closePlanModal('cover-routes-modal'); state.pairs = {}; state.pairData = {}; state.riderDays = {}; renderScratchPlan(); });
 
-  console.log('Seasonal rider priority');
-  const seasons = await page.evaluate(() => ['2027-01-10','2027-03-15','2027-07-04','2027-10-01','2027-12-24'].map(x => getSeasonFor(isoToDate(x))).join(','));
-  check(seasons === 'winter,spring,summer,fall,winter', 'dates fall in the right season, wrapping past New Year');
-  const curSeason = await page.evaluate(() => { state.riderPriority = {}; state.seasonStarts = {}; renderScratchPlan(); return getSeasonFor(getTargetRouteDay().date); });
+  console.log('Weekday rider priority (raceoo4)');
+  const mig = await page.evaluate(() => {
+    const m = migrateState({ _v: 7, people: [], routes: [], trucks: [], pairs: {}, riderPriority: { winter: [104, 100], summer: [106] }, seasonStarts: { winter: '12-01' } });
+    return { p: JSON.stringify(m.riderPriority), s: 'seasonStarts' in m, v: m._v };
+  });
+  check(mig.p === '{"mon":[104,100],"tue":[104,100],"wed":[104,100],"thu":[104,100],"fri":[104,100]}' && !mig.s && mig.v === 8, 'seasons become weekday lists copied from Winter; season lists and dates removed');
+  const tdow = await page.evaluate(() => { state.riderPriority = {}; renderScratchPlan(); return getTargetRouteDay().dow; });
   await page.click('#scratch-plan button[onclick^="openRiderPriority"]');
-  check(await page.isVisible('#rider-priority-modal'), 'Edit opens the priority screen');
+  check(await page.evaluate(d => document.querySelector(`#rider-priority-modal button[data-dow="${d}"]`).style.fontWeight === '700', tdow), 'priority screen opens on the day being paired');
   for (const id of ['100', '106', '104']) { await page.selectOption('#prio-add', id); await page.click('#rider-priority-modal button[onclick^="addPriority"]'); }
-  check(await page.evaluate(s => JSON.stringify(state.riderPriority[s]), curSeason) === '[100,106,104]', 'drivers are added in order');
+  const pkey = await page.evaluate(d => RIDER_DAY_KEYS[d], tdow);
+  check(await page.evaluate(k => JSON.stringify(state.riderPriority[k]), pkey) === '[100,106,104]', 'drivers are added in order for that weekday');
   await page.click('#rider-priority-modal .prio-row[data-id="104"] button[title="Move up"]');
-  check(await page.evaluate(s => JSON.stringify(state.riderPriority[s]), curSeason) === '[100,104,106]', 'moving a driver up changes the order');
-  const other = curSeason === 'summer' ? 'winter' : 'summer';
-  await page.click(`#rider-priority-modal button[data-season="${other}"]`);
-  check(await page.evaluate(() => document.querySelectorAll('#rider-priority-modal .prio-row').length) === 0, 'each season has its own list');
-  await page.selectOption('#season-month', '5');
-  await page.fill('#season-day', '25');
-  await page.dispatchEvent('#season-day', 'change');
-  check(await page.evaluate(s => state.seasonStarts[s], other) === '05-25', 'season start date can be changed');
+  check(await page.evaluate(k => JSON.stringify(state.riderPriority[k]), pkey) === '[100,104,106]', 'moving a driver up changes the order');
+  const odow = tdow === 1 ? 2 : 1;
+  await page.click(`#rider-priority-modal button[data-dow="${odow}"]`);
+  check(await page.evaluate(() => document.querySelectorAll('#rider-priority-modal .prio-row').length) === 0, 'each weekday has its own list');
+  check(!(await page.$('#season-month')), 'no season dates anymore');
   await page.click('#rider-priority-modal button[onclick^="closePlanModal"]');
   const prTxt = await page.textContent('#plan-priority');
-  check(/1\. Travis Murphy/.test(prTxt) && /2\. Troy Hanson/.test(prTxt) && /3\. Blake Moen/.test(prTxt), 'Scratch Pad shows the ranked list for this season');
+  check(/1\. Travis Murphy/.test(prTxt) && /2\. Troy Hanson/.test(prTxt) && /3\. Blake Moen/.test(prTxt), 'Scratch Pad shows the ranked list for the day');
   await page.evaluate(() => { state.pairs = { 100: 101, 104: ALONE }; renderScratchPlan(); });
   const prChips = await page.$$eval('#plan-priority span', els => els.map(e => e.textContent));
   check(prChips[0].startsWith('âœ“') && !prChips[1].startsWith('âœ“'), 'drivers with a rider get a check; riding alone does not count');
   await page.fill('#scratch-pad', 'Travis - Jeff\nTroy alone');
   await page.click('button[onclick="openScratchReview()"]');
   check(/Priority drivers without a rider: 2\. Troy Hanson, 3\. Blake Moen/.test(await page.textContent('#scratch-summary')), 'review warns about priority drivers left without a rider');
-  await page.evaluate(() => { closeScratchReview(); state.pairs = {}; state.riderPriority = {}; state.seasonStarts = {}; renderScratchPlan(); });
+  await page.evaluate(() => closeScratchReview());
+
+  console.log('Name-only lines skipped (raceoo4)');
+  await page.fill('#scratch-pad', 'Travis - Jeff\nBlake\nJames Sr - Roll Off\nTroy alone');
+  await page.click('button[onclick="openScratchReview()"]');
+  const skips = await page.$$eval('#scratch-modal .scratch-row [data-f="skip"]', els => els.map(e => e.checked));
+  check(JSON.stringify(skips) === '[false,true,false,false]', 'a line with only a name comes up Skipped; Roll Off and "alone" lines do not');
+  check(/Only a name on this line/.test(await page.textContent('#scratch-modal .scratch-row[data-row="1"]')), 'the skipped line says why');
+  await page.evaluate(() => { closeScratchReview(); state.pairs = {}; state.riderPriority = {}; renderScratchPlan(); });
+
+  console.log('Every-other-week riders (raceoo4)');
+  const tinfo = await page.evaluate(() => { state.riderDays = {}; state.riderBiweekly = {}; const t = getTargetRouteDay(); return { dow: t.dow, mon: toISODate(mondayOf(t.date)) }; });
+  await page.evaluate(d => openRiderDays(d), tinfo.dow);
+  await page.check('#rider-days-modal .rider-cb[value="106"]');
+  await page.check('#rider-days-modal .rider-cb[value="103"]');
+  await page.selectOption('#rider-days-modal .rider-freq[data-id="106"] .rider-every', '2');
+  const rkey = await page.evaluate(d => RIDER_DAY_KEYS[d], tinfo.dow);
+  check(await page.evaluate(k => state.riderBiweekly[k].p106, rkey) === tinfo.mon, 'every other week starts from this week\'s Monday');
+  check(/rides week of/.test(await page.textContent('#rider-days-modal .rider-freq[data-id="106"]')), 'shows whether they ride the week being paired');
+  const nextMon = await page.evaluate(m => { const d = parseLocalDate(m); d.setDate(d.getDate() + 9); return toISODate(d); }, tinfo.mon);
+  await page.fill('#rider-days-modal .rider-freq[data-id="106"] .rider-anchor', nextMon);
+  await page.dispatchEvent('#rider-days-modal .rider-freq[data-id="106"] .rider-anchor', 'change');
+  const expMon = await page.evaluate(m => { const d = parseLocalDate(m); d.setDate(d.getDate() + 7); return toISODate(d); }, tinfo.mon);
+  check(await page.evaluate(k => state.riderBiweekly[k].p106, rkey) === expMon, 'a picked date is moved to that week\'s Monday');
+  check(/off week of/.test(await page.textContent('#rider-days-modal .rider-freq[data-id="106"]')), 'now shows as an off week');
+  await page.click('#rider-days-modal button[onclick^="closePlanModal"]');
+  let rt = await page.textContent('#plan-riders');
+  check(/Dave Olson/.test(rt) && !/Blake Moen/.test(rt), 'off-week rider is left out of the day\'s list');
+  const parity = await page.evaluate(d => { const t = new Date(getTargetRouteDay().date); const w = [0,7,14,21].map(n => { const x = new Date(t); x.setDate(x.getDate() + n); return getRidersForDow(d, x).some(p => p.id === 106); }); return JSON.stringify(w); }, tinfo.dow);
+  check(parity === '[false,true,false,true]', 'every-other-week rider alternates weeks');
+  await page.evaluate(d => openRiderDays(d), tinfo.dow);
+  await page.selectOption('#rider-days-modal .rider-freq[data-id="106"] .rider-every', '1');
+  check(await page.evaluate(k => !state.riderBiweekly[k].p106, rkey), 'switching back to every week clears the Monday');
+  await page.selectOption('#rider-days-modal .rider-freq[data-id="106"] .rider-every', '2');
+  await page.uncheck('#rider-days-modal .rider-cb[value="106"]');
+  check(await page.evaluate(k => !state.riderBiweekly[k].p106, rkey), 'unticking a rider clears their every-other setting');
+  await page.evaluate(() => { closePlanModal('rider-days-modal'); state.riderDays = {}; state.riderBiweekly = {}; renderScratchPlan(); });
 
   console.log('Scratch Pad full screen');
   await page.evaluate(() => exitScratchFull());
@@ -357,7 +394,7 @@ const check = (ok, msg) => { if (!ok) failures.push(msg); console.log((ok ? '  â
     const keep = migrateState({ ...JSON.parse(JSON.stringify(state)), _v: 7, changeLog: 'new note', scratchPad: 'Blake - Lucy' });
     return { a: old.changeLog, b: old.scratchPad, v: old._v, c: keep.changeLog, d: keep.scratchPad };
   });
-  check(cl.a === '' && cl.b === '' && cl.v === 7, 'older saved data gets both boxes emptied once');
+  check(cl.a === '' && cl.b === '' && cl.v >= 7, 'older saved data gets both boxes emptied once');
   check(cl.c === 'new note' && cl.d === 'Blake - Lucy', 'notes written after the clear are kept');
   check(await page.evaluate(() => !document.getElementById('scratch-pad').placeholder && !document.getElementById('change-log').placeholder), 'no example text in either box');
 
