@@ -390,7 +390,7 @@
             <button class="btn btn-outline btn-sm" onclick="openScratchMatching()" title="See, add or remove remembered matches" style="font-size:0.75rem;padding:0.2rem 0.5rem;">🧠 Matching<span id="scratch-alias-count"></span></button>
             <button class="btn btn-primary btn-sm" onclick="openScratchReview()" style="font-size:0.8rem;padding:0.25rem 0.7rem;">✨ Convert to Pairs</button>
             <button class="btn btn-outline btn-sm scratch-exit-full" onclick="exitScratchFull()" title="Back to the normal view (Esc)" style="font-size:0.75rem;padding:0.2rem 0.5rem;">⤡ Done</button>
-            <button class="btn btn-outline btn-sm" onclick="clearScratchPad()" title="Clear the scratch pad" style="font-size:0.75rem;padding:0.2rem 0.5rem;color:var(--danger);border-color:var(--danger);">✕ Clear</button>
+            <button class="btn btn-outline btn-sm" onclick="clearScratchPad()" title="Clear the scratch pad and start with the day's available riders" style="font-size:0.75rem;padding:0.2rem 0.5rem;color:var(--danger);border-color:var(--danger);">✕ Clear</button>
           </div>
         </div>
         <textarea id="scratch-pad" rows="5"
@@ -836,7 +836,7 @@ const DB_PATH = 'partnerTexter';
 // it publishes the new build string. Older sessions listening to the
 // same path will then show an "Update available" banner.
 // ═══════════════════════════════════════════════════════════════
-const BUILD = 'v2026.12.30-8';
+const BUILD = 'v2026.12.30-9';
 const BUILD_DB_PATH = DB_PATH + '/currentBuild';
 
 // ═══════════════════════════════════════════════════════════════
@@ -846,6 +846,10 @@ const BUILD_DB_PATH = DB_PATH + '/currentBuild';
 // which marks those requests "Done" in the Request-a-change list.
 // ═══════════════════════════════════════════════════════════════
 const CHANGELOG = [
+  { build: 'v2026.12.30-9', date: '2026-12-30', req: ['rad171g'], items: [
+    'Tapping ✕ Clear on the Scratch Pad now starts it over with the day\'s available riders, one per line. Just type a driver after each dash.',
+    'Routes to cover can now repeat every week or every other week. When adding one, pick "Every Monday" (or whatever day) or "Every other Monday" instead of "Just this day". All repeating routes are listed at the bottom of that screen, and ✕ stops one.',
+  ]},
   { build: 'v2026.12.30-8', date: '2026-12-30', req: [], items: [
     'Blake Rasmussen is set as an available rider every other Monday, starting Monday, Jan 4.',
   ]},
@@ -1339,6 +1343,7 @@ function migrateState(s) {
   if (!s.coverRoutes || typeof s.coverRoutes !== 'object' || Array.isArray(s.coverRoutes)) s.coverRoutes = {};
   if (!s.riderPriority || typeof s.riderPriority !== 'object' || Array.isArray(s.riderPriority)) s.riderPriority = {};
   if (!s.riderBiweekly || typeof s.riderBiweekly !== 'object' || Array.isArray(s.riderBiweekly)) s.riderBiweekly = {};
+  if (!s.coverRecurring || typeof s.coverRecurring !== 'object' || Array.isArray(s.coverRecurring)) s.coverRecurring = {};
   if (Array.isArray(s.people)) s.people.forEach(p => { if (!('route' in p)) p.route = ''; });
   if (!s._v || s._v < 3) {
     if (s.template && !s.template.includes('{pairNote}')) {
@@ -1757,15 +1762,23 @@ function onScratchInput() {
   }, 800);
 }
 
+// Clear starts the pad over with the day's available riders, one per line, ready
+// for a driver to be added after the dash (request rad171g).
 function clearScratchPad() {
-  if (!(state.scratchPad || '').trim()) return;
-  if (!confirm('Clear the scratch pad?')) return;
-  state.scratchPad = '';
+  const t = getTargetRouteDay();
+  const riders = getRidersForDow(t.dow, t.date);
+  const hasText = !!(state.scratchPad || '').trim();
+  if (!hasText && !riders.length) return;
+  const msg = riders.length
+    ? `Clear the scratch pad and start with ${t.label}'s ${riders.length} available rider${riders.length !== 1 ? 's' : ''}?`
+    : 'Clear the scratch pad?';
+  if (hasText && !confirm(msg)) return;
+  state.scratchPad = riders.map(p => p.name + ' - ').join('\n');
   const ta = document.getElementById('scratch-pad');
-  if (ta) ta.value = '';
+  if (ta) ta.value = state.scratchPad;
   saveState();
   const saved = document.getElementById('scratch-saved');
-  if (saved) saved.textContent = 'cleared';
+  if (saved) saved.textContent = riders.length ? `started with ${riders.length} rider${riders.length !== 1 ? 's' : ''}` : 'cleared';
 }
 
 const NICKNAME_GROUPS = [
@@ -2184,8 +2197,29 @@ function riderOnWeek(dow, id, date) {
   return Math.abs(weeks) % 2 === 0;
 }
 
-function getCoverRoutes(iso) {
+// One-time routes to cover on a date.
+function getOneTimeCover(iso) {
   return ((state.coverRoutes || {})[iso] || []).filter(c => c && c.route);
+}
+
+// Repeating routes to cover (request rad171g):
+// state.coverRecurring = { c<time>: { route, note, dow, every: 1 | 2, anchor: 'YYYY-MM-DD' Monday } }
+function getRecurringCoverFor(date) {
+  return Object.entries(state.coverRecurring || {}).filter(([, r]) => {
+    if (!r || !r.route || r.dow !== date.getDay()) return false;
+    if (r.every !== 2) return true;
+    const a = parseLocalDate(r.anchor);
+    if (!a) return true;
+    const weeks = Math.round((mondayOf(date) - mondayOf(a)) / (7 * 86400000));
+    return Math.abs(weeks) % 2 === 0;
+  }).map(([id, r]) => ({ route: r.route, note: r.note || '', rec: id, every: r.every === 2 ? 2 : 1 }));
+}
+
+// Everything to cover on a date: one-time first, then repeating ones not already listed.
+function getCoverRoutes(iso) {
+  const one = getOneTimeCover(iso);
+  const seen = new Set(one.map(c => c.route));
+  return one.concat(getRecurringCoverFor(isoToDate(iso)).filter(c => !seen.has(c.route)));
 }
 
 function shortDateLabel(d) {
@@ -2381,28 +2415,47 @@ function clearRiderDay(dow) {
 function openCoverRoutes(iso) {
   const list = getCoverRoutes(iso);
   const todayIso = toISODate(new Date());
-  const upcoming = Object.keys(state.coverRoutes || {}).filter(k => k >= todayIso && k !== iso && getCoverRoutes(k).length).sort();
+  const upcoming = Object.keys(state.coverRoutes || {}).filter(k => k >= todayIso && k !== iso && getOneTimeCover(k).length).sort();
+  const dayName = DOW_NAMES[isoToDate(iso).getDay()];
+  const allRec = Object.entries(state.coverRecurring || {}).filter(([, r]) => r && r.route)
+    .sort(([, a], [, b]) => (a.dow - b.dow) || a.route.localeCompare(b.route));
+  const recLabel = (r) => (r.every === 2 ? 'Every other ' : 'Every ') + DOW_NAMES[r.dow] + (r.every === 2 && r.anchor ? ` (from week of ${shortDateLabel(isoToDate(r.anchor))})` : '');
   const routeOpts = [...(state.routes || [])].sort((a, b) => a.localeCompare(b)).map(r => `<option value="${esc(r)}">${esc(r)}</option>`).join('');
   const rows = list.length ? list.map((c, i) => `
-      <div style="display:flex;align-items:center;gap:0.5rem;padding:0.4rem 0;border-bottom:1px solid #f1f5f9;font-size:0.92rem;">
-        <span style="flex:1;"><strong>${esc(c.route)}</strong>${c.note ? ` <span style="color:var(--muted);">— ${esc(c.note)}</span>` : ''}</span>
-        <button class="btn btn-danger btn-sm" onclick="removeCoverRoute('${iso}', ${i})" title="Remove">✕</button>
+      <div class="cover-row" style="display:flex;align-items:center;gap:0.5rem;padding:0.4rem 0;border-bottom:1px solid #f1f5f9;font-size:0.92rem;">
+        <span style="flex:1;"><strong>${esc(c.route)}</strong>${c.note ? ` <span style="color:var(--muted);">— ${esc(c.note)}</span>` : ''}${c.rec ? ` <span style="color:#0e7490;font-size:0.78rem;">🔁 ${c.every === 2 ? 'every other week' : 'every week'}</span>` : ''}</span>
+        ${c.rec
+          ? `<button class="btn btn-danger btn-sm" data-rec="${c.rec}" onclick="removeCoverRecurring(this.dataset.rec, '${iso}')" title="Stop repeating">✕</button>`
+          : `<button class="btn btn-danger btn-sm" onclick="removeCoverRoute('${iso}', ${i})" title="Remove">✕</button>`}
       </div>`).join('')
     : '<div style="color:var(--muted);font-size:0.88rem;padding:0.5rem 0;">No routes to cover on this day yet.</div>';
-  planModalShell('cover-routes-modal', '🛣️ Routes to cover', 'Routes that need someone on a specific day.', `
+  planModalShell('cover-routes-modal', '🛣️ Routes to cover', 'Routes that need someone, on one day or repeating every week or every other week.', `
       <div style="padding:0.6rem 1.1rem 0;display:flex;gap:0.5rem;align-items:center;font-size:0.88rem;">
         <span>Day:</span>
         <input type="date" id="cover-date" value="${iso}" onchange="if (this.value) openCoverRoutes(this.value)" style="width:auto;font-size:0.88rem;padding:0.3rem 0.4rem;" />
         <strong style="color:#155e75;">${esc(shortDateLabel(isoToDate(iso)))}</strong>
       </div>
       <div style="overflow-y:auto;padding:0.3rem 1.1rem;">${rows}
-        ${upcoming.length ? `<div style="margin-top:0.7rem;font-size:0.8rem;color:var(--muted);">Other days with routes to cover: ${upcoming.map(k => `<a href="#" onclick="openCoverRoutes('${k}');return false;" style="color:#0e7490;">${esc(shortDateLabel(isoToDate(k)))} (${getCoverRoutes(k).length})</a>`).join(' · ')}</div>` : ''}
+        ${upcoming.length ? `<div style="margin-top:0.7rem;font-size:0.8rem;color:var(--muted);">Other days with one-time routes to cover: ${upcoming.map(k => `<a href="#" onclick="openCoverRoutes('${k}');return false;" style="color:#0e7490;">${esc(shortDateLabel(isoToDate(k)))} (${getOneTimeCover(k).length})</a>`).join(' · ')}</div>` : ''}
+        ${allRec.length ? `<div id="cover-rec-list" style="margin-top:0.8rem;">
+          <div style="font-size:0.82rem;font-weight:600;color:#155e75;margin-bottom:0.2rem;">🔁 All repeating routes</div>
+          ${allRec.map(([id, r]) => `
+            <div style="display:flex;align-items:center;gap:0.5rem;padding:0.25rem 0;font-size:0.85rem;border-bottom:1px solid #f1f5f9;">
+              <span style="flex:1;"><strong>${esc(r.route)}</strong> · ${esc(recLabel(r))}${r.note ? ` <span style="color:var(--muted);">— ${esc(r.note)}</span>` : ''}</span>
+              <button class="btn btn-danger btn-sm" data-rec="${id}" onclick="removeCoverRecurring(this.dataset.rec, '${iso}')" title="Stop repeating">✕</button>
+            </div>`).join('')}
+        </div>` : ''}
       </div>
       <div style="padding:0.75rem 1.1rem;border-top:1px solid #e2e8f0;background:#f8fafc;">
         <div style="font-size:0.85rem;font-weight:600;margin-bottom:0.4rem;">Add a route</div>
         <div style="display:flex;gap:0.4rem;flex-wrap:wrap;align-items:center;">
           <select id="cover-route" style="flex:1;min-width:150px;width:auto;font-size:0.88rem;padding:0.35rem;"><option value="">— pick route —</option>${routeOpts}</select>
           <input type="text" id="cover-note" placeholder="Note (optional), e.g. Jake on vacation" style="flex:1;min-width:150px;width:auto;font-size:0.88rem;padding:0.35rem 0.5rem;" />
+          <select id="cover-repeat" style="width:auto;font-size:0.88rem;padding:0.35rem;">
+            <option value="0">Just this day</option>
+            <option value="1">Every ${esc(dayName)}</option>
+            <option value="2">Every other ${esc(dayName)}</option>
+          </select>
           <button class="btn btn-primary btn-sm" onclick="addCoverRoute('${iso}')">+ Add</button>
         </div>
       </div>`);
@@ -2411,18 +2464,39 @@ function openCoverRoutes(iso) {
 function addCoverRoute(iso) {
   const route = document.getElementById('cover-route').value;
   const note = document.getElementById('cover-note').value.trim();
+  const repeat = parseInt((document.getElementById('cover-repeat') || {}).value || '0', 10);
   if (!route) { alert('Pick a route.'); return; }
+  if (getCoverRoutes(iso).some(c => c.route === route)) { alert(`${route} is already on the list for this day.`); return; }
+  if (repeat) {
+    const d = isoToDate(iso);
+    if (!state.coverRecurring) state.coverRecurring = {};
+    const r = { route, dow: d.getDay(), every: repeat, anchor: toISODate(mondayOf(d)) };
+    if (note) r.note = note;
+    state.coverRecurring['c' + Date.now()] = r;
+    saveState();
+    openCoverRoutes(iso);
+    return;
+  }
   if (!state.coverRoutes) state.coverRoutes = {};
-  const list = getCoverRoutes(iso);
-  if (list.some(c => c.route === route)) { alert(`${route} is already on the list for this day.`); return; }
+  const list = getOneTimeCover(iso);
   list.push(note ? { route, note } : { route });
   state.coverRoutes[iso] = list;
   saveState();
   openCoverRoutes(iso);
 }
 
+function removeCoverRecurring(id, iso) {
+  const r = (state.coverRecurring || {})[id];
+  if (!r) return;
+  const how = (r.every === 2 ? 'every other ' : 'every ') + DOW_NAMES[r.dow];
+  if (!confirm(`Stop ${r.route} repeating ${how}?\n\nIt comes off the routes to cover for every week.`)) return;
+  delete state.coverRecurring[id];
+  saveState();
+  openCoverRoutes(iso);
+}
+
 function removeCoverRoute(iso, i) {
-  const list = getCoverRoutes(iso);
+  const list = getOneTimeCover(iso);
   const c = list[i];
   if (!c || !confirm(`Remove ${c.route} from the routes to cover on ${shortDateLabel(isoToDate(iso))}?`)) return;
   list.splice(i, 1);

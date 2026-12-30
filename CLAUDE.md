@@ -31,3 +31,5 @@ Firebase config, Zapier webhook URLs, dispatcher names/phones, email recipients,
 - Every-other-week riders: `state.riderBiweekly` = `{ mon: { p<id>: 'YYYY-MM-DD' Monday } }`; `riderOnWeek` checks week parity; `getRidersForDow(dow, date)` drops off-week riders when given a date.
 - Review window: a line with only one crew name (no partner, route, truck, note or alone word) comes up with Skip ticked. A trailing "alone"/"solo" with no dash is split off.
 - Scratch Pad full screen: focusing/tapping `#scratch-pad` adds `.scratch-full` to `#scratch-box` (`enterScratchFull`); ⤡ Done, Esc (when no popup is open) or applying pairs calls `exitScratchFull`. Popups sit above it (z-index 9999 vs 9000).
+- Scratch Pad ✕ Clear (request rad171g) refills the pad with the target day's available riders, one `Name - ` per line (asks first if there were notes). Name-only lines are pre-skipped in review until a driver is typed after the dash.
+- Repeating routes to cover: `state.coverRecurring` = `{ c<time>: { route, note?, dow, every: 1|2, anchor: Monday } }`. `getCoverRoutes(iso)` = one-time (`getOneTimeCover`) plus repeating ones that land on that date, deduped by route.
