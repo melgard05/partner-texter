@@ -389,6 +389,7 @@
         <textarea id="scratch-pad" rows="5" placeholder="One line per crew, like a notepad — e.g.&#10;Travis - Jeff N&#10;Blake - Becker N route - Lucy&#10;James Sr - RO   (RO = Roll Off)"
                   oninput="onScratchInput()"
                   style="width:100%;font-size:0.9rem;padding:0.45rem;border:1px solid #a5f3fc;border-radius:4px;resize:vertical;background:#f8feff;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;"></textarea>
+        <div id="scratch-plan" style="margin-top:0.45rem;display:flex;flex-direction:column;gap:0.3rem;"></div>
         <div id="scratch-status" style="font-size:0.72rem;color:#155e75;margin-top:0.3rem;opacity:0.9;">
           💡 Tap Convert to Pairs to review what it understood before anything changes. No texts are sent.
         </div>
@@ -828,7 +829,7 @@ const DB_PATH = 'partnerTexter';
 // it publishes the new build string. Older sessions listening to the
 // same path will then show an "Update available" banner.
 // ═══════════════════════════════════════════════════════════════
-const BUILD = 'v2026.12.30-2';
+const BUILD = 'v2026.12.30-3';
 const BUILD_DB_PATH = DB_PATH + '/currentBuild';
 
 // ═══════════════════════════════════════════════════════════════
@@ -838,6 +839,11 @@ const BUILD_DB_PATH = DB_PATH + '/currentBuild';
 // which marks those requests "Done" in the Request-a-change list.
 // ═══════════════════════════════════════════════════════════════
 const CHANGELOG = [
+  { build: 'v2026.12.30-3', date: '2026-12-30', req: [], items: [
+    'Scratch Pad now shows who is available to ride on the day you are pairing for. Set each weekday\'s riders once with ✏️ Edit and it repeats every week. A ✓ means they are already on a pair card.',
+    'Scratch Pad also shows routes that need to be covered on that day. Add them for any date (with a note like "Jake on vacation") using ✏️ Edit.',
+    'The review window now points out available riders and routes to cover that your notes left out.',
+  ]},
   { build: 'v2026.12.30-2', date: '2026-12-30', req: [], items: [
     'The Scratch Pad now remembers your answers. When the review window asks which person or route you meant, or you fix a match, tick "🧠 Remember" and next time it gets it right on its own.',
     'New 🧠 Matching button on the Scratch Pad: see everything it remembers, add your own shorthand (like "BN" for a route or a nickname for a crew member), or remove one.',
@@ -1303,6 +1309,8 @@ function migrateState(s) {
   if (typeof s.changeLog !== 'string') s.changeLog = '';
   if (typeof s.scratchPad !== 'string') s.scratchPad = '';
   if (!s.scratchAliases || typeof s.scratchAliases !== 'object' || Array.isArray(s.scratchAliases)) s.scratchAliases = {};
+  if (!s.riderDays || typeof s.riderDays !== 'object' || Array.isArray(s.riderDays)) s.riderDays = {};
+  if (!s.coverRoutes || typeof s.coverRoutes !== 'object' || Array.isArray(s.coverRoutes)) s.coverRoutes = {};
   if (Array.isArray(s.people)) s.people.forEach(p => { if (!('route' in p)) p.route = ''; });
   if (!s._v || s._v < 3) {
     if (s.template && !s.template.includes('{pairNote}')) {
@@ -2030,6 +2038,7 @@ function updateScratchReview() {
   if (sum) sum.innerHTML = `
     <div><strong>${pairs}</strong> pair${pairs !== 1 ? 's' : ''} · <strong>${alone}</strong> alone</div>
     ${left.length ? `<div style="color:#475569;margin-top:0.25rem;">Not in your notes — will be unpaired: ${left.map(p => esc(p.name)).join(', ')}</div>` : ''}
+    ${planHintsForReview(rows)}
     ${errors.length ? `<div style="color:#b91c1c;margin-top:0.35rem;">${errors.map(e => '⚠ ' + esc(e)).join('<br>')}</div>` : ''}`;
   const btn = document.getElementById('scratch-apply');
   if (btn) btn.disabled = !!errors.length || !(pairs + alone);
@@ -2072,6 +2081,211 @@ function updateAliasCount() {
   const el = document.getElementById('scratch-alias-count');
   const n = Object.keys(state.scratchAliases || {}).length;
   if (el) el.textContent = n ? ` (${n})` : '';
+}
+
+// ── Weekly available riders + routes to cover on a date (Scratch Pad planning) ──
+// state.riderDays   = { mon: [personId, …], tue: […], … }  repeats every week
+// state.coverRoutes = { 'YYYY-MM-DD': [{ route, note }, …] }  one specific day
+const RIDER_DAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+const WORK_DOWS = [1, 2, 3, 4, 5];
+const DOW_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+function getRidersForDow(dow) {
+  const ids = (state.riderDays || {})[RIDER_DAY_KEYS[dow]] || [];
+  return ids.map(id => (state.people || []).find(p => p.id === id)).filter(Boolean);
+}
+
+function getCoverRoutes(iso) {
+  return ((state.coverRoutes || {})[iso] || []).filter(c => c && c.route);
+}
+
+function shortDateLabel(d) {
+  return d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+}
+
+function isoToDate(iso) { const [y, m, d] = iso.split('-').map(Number); return new Date(y, m - 1, d); }
+
+// Everyone placed on a pair card right now (paired or riding alone).
+function currentlyPlacedIds() {
+  const set = new Set();
+  Object.entries(state.pairs || {}).forEach(([a, b]) => { set.add(parseInt(a, 10)); if (b != null && b !== ALONE) set.add(parseInt(b, 10)); });
+  return set;
+}
+
+function routesInUse() {
+  const set = new Set();
+  Object.values(state.pairData || {}).forEach(d => { if (d && d.route) set.add(d.route); });
+  return set;
+}
+
+function renderScratchPlan() {
+  const box = document.getElementById('scratch-plan');
+  if (!box) return;
+  const t = getTargetRouteDay();
+  const iso = toISODate(t.date);
+  const riders = getRidersForDow(t.dow);
+  const cover = getCoverRoutes(iso);
+  const placed = currentlyPlacedIds();
+  const used = routesInUse();
+  const chip = (txt, done, title) => `<span title="${esc(title || '')}" style="display:inline-block;padding:0.05rem 0.45rem;margin:0.1rem 0.15rem 0.1rem 0;border-radius:10px;font-size:0.78rem;background:${done ? '#dcfce7' : '#fff'};border:1px solid ${done ? '#86efac' : '#a5f3fc'};color:${done ? '#166534' : '#0f172a'};">${done ? '✓ ' : ''}${esc(txt)}</span>`;
+  const btn = (fn, label) => `<button class="btn btn-outline btn-sm" onclick="${fn}" style="font-size:0.72rem;padding:0.1rem 0.45rem;margin-left:0.3rem;">${label}</button>`;
+  box.innerHTML = `
+    <div style="font-size:0.8rem;color:#155e75;">
+      <strong>🚶 Riders available ${esc(t.label)}</strong> <span style="opacity:0.8;">(every week)</span>
+      ${btn(`openRiderDays(${t.dow})`, '✏️ Edit')}
+      <div id="plan-riders">${riders.length ? riders.map(p => chip(p.name, placed.has(p.id), placed.has(p.id) ? 'Already on a pair card' : 'Not paired yet')).join('') : '<span style="opacity:0.75;font-size:0.78rem;">None set for ' + esc(t.label) + '.</span>'}</div>
+    </div>
+    <div style="font-size:0.8rem;color:#155e75;">
+      <strong>🛣️ Routes to cover ${esc(shortDateLabel(t.date))}</strong>
+      ${btn(`openCoverRoutes('${iso}')`, '✏️ Edit')}
+      <div id="plan-cover">${cover.length ? cover.map(c => chip(c.route + (c.note ? ' — ' + c.note : ''), used.has(c.route), used.has(c.route) ? 'A pair card has this route' : 'No one on this route yet')).join('') : '<span style="opacity:0.75;font-size:0.78rem;">None added for this day.</span>'}</div>
+    </div>`;
+}
+
+// Lines for the review window: available riders and routes to cover that the notes leave out.
+function planHintsForReview(rows) {
+  const t = getTargetRouteDay();
+  const inNotes = new Set();
+  const routes = new Set();
+  rows.forEach(r => { if (r.skip) return; if (r.a) inNotes.add(r.a); if (r.b && r.b !== ALONE) inNotes.add(r.b); if (r.route) routes.add(r.route); });
+  const missRiders = getRidersForDow(t.dow).filter(p => !inNotes.has(p.id));
+  const missRoutes = getCoverRoutes(toISODate(t.date)).filter(c => !routes.has(c.route));
+  let out = '';
+  if (missRiders.length) out += `<div style="color:#0e7490;margin-top:0.25rem;">🚶 Available ${esc(t.label)} riders not in your notes: ${missRiders.map(p => esc(p.name)).join(', ')}</div>`;
+  if (missRoutes.length) out += `<div style="color:#0e7490;margin-top:0.25rem;">🛣️ Routes to cover with no one on them: ${missRoutes.map(c => esc(c.route)).join(', ')}</div>`;
+  return out;
+}
+
+function planModalShell(id, title, sub, body) {
+  let modal = document.getElementById(id);
+  if (!modal) {
+    modal = document.createElement('div');
+    modal.id = id;
+    modal.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.5);display:flex;align-items:center;justify-content:center;z-index:9999;padding:1rem;';
+    modal.onclick = (e) => { if (e.target === modal) closePlanModal(id); };
+    document.body.appendChild(modal);
+  }
+  modal.innerHTML = `
+    <div style="background:#fff;border-radius:10px;max-width:560px;width:100%;max-height:88vh;display:flex;flex-direction:column;box-shadow:0 10px 40px rgba(0,0,0,0.3);overflow:hidden;">
+      <div style="background:#155e75;color:#fff;padding:0.85rem 1.1rem;display:flex;align-items:center;justify-content:space-between;">
+        <div><div style="font-size:1.1rem;font-weight:700;">${title}</div><div style="font-size:0.78rem;opacity:0.9;">${sub}</div></div>
+        <button onclick="closePlanModal('${id}')" style="background:rgba(255,255,255,0.15);border:none;color:#fff;font-size:1.1rem;width:2rem;height:2rem;border-radius:4px;cursor:pointer;">✕</button>
+      </div>
+      ${body}
+    </div>`;
+  modal.style.display = 'flex';
+  return modal;
+}
+
+function closePlanModal(id) {
+  const m = document.getElementById(id);
+  if (m) m.style.display = 'none';
+  renderScratchPlan();
+}
+
+// Weekly riders editor: a tab per work day, tick who's available.
+function openRiderDays(dow) {
+  if (!WORK_DOWS.includes(dow)) dow = 1;
+  const tabs = WORK_DOWS.map(d => {
+    const n = getRidersForDow(d).length;
+    const on = d === dow;
+    return `<button data-dow="${d}" onclick="openRiderDays(${d})" style="flex:1;padding:0.45rem 0.2rem;border:none;border-bottom:3px solid ${on ? '#155e75' : 'transparent'};background:${on ? '#ecfeff' : '#fff'};font-weight:${on ? 700 : 500};cursor:pointer;font-size:0.85rem;">${DOW_NAMES[d].slice(0, 3)}${n ? ` <span style="color:#0e7490;">(${n})</span>` : ''}</button>`;
+  }).join('');
+  const chosen = new Set(((state.riderDays || {})[RIDER_DAY_KEYS[dow]] || []));
+  const list = getSortedPeople(state.people || []).map(p => `
+      <label style="display:flex;align-items:center;gap:0.5rem;padding:0.35rem 0;border-bottom:1px solid #f1f5f9;cursor:pointer;font-size:0.92rem;">
+        <input type="checkbox" class="rider-cb" value="${p.id}" ${chosen.has(p.id) ? 'checked' : ''} onchange="toggleRiderDay(${dow}, ${p.id}, this.checked)" />
+        ${esc(p.name)}
+      </label>`).join('');
+  planModalShell('rider-days-modal', '🚶 Available riders', 'Who can ride each day. Repeats every week until you change it.', `
+      <div style="display:flex;border-bottom:1px solid #e2e8f0;">${tabs}</div>
+      <div style="padding:0.4rem 1.1rem 0;display:flex;gap:0.4rem;align-items:center;font-size:0.8rem;color:var(--muted);">
+        <span style="flex:1;">${esc(DOW_NAMES[dow])}: <strong id="rider-day-count">${chosen.size}</strong> available</span>
+        <button class="btn btn-outline btn-sm" onclick="copyRiderDay(${dow})" style="font-size:0.72rem;padding:0.15rem 0.45rem;">Copy ${esc(DOW_NAMES[dow].slice(0, 3))} to all days</button>
+        <button class="btn btn-outline btn-sm" onclick="clearRiderDay(${dow})" style="font-size:0.72rem;padding:0.15rem 0.45rem;color:var(--danger);border-color:var(--danger);">Clear ${esc(DOW_NAMES[dow].slice(0, 3))}</button>
+      </div>
+      <div style="overflow-y:auto;padding:0.3rem 1.1rem 0.8rem;">${list || '<div style="color:var(--muted);">No crew members yet.</div>'}</div>
+      <div style="padding:0.6rem 1.1rem;border-top:1px solid #e2e8f0;background:#f8fafc;text-align:right;"><button class="btn btn-primary btn-sm" onclick="closePlanModal('rider-days-modal')">Done</button></div>`);
+}
+
+function toggleRiderDay(dow, id, on) {
+  if (!state.riderDays) state.riderDays = {};
+  const key = RIDER_DAY_KEYS[dow];
+  const ids = new Set(state.riderDays[key] || []);
+  if (on) ids.add(id); else ids.delete(id);
+  state.riderDays[key] = [...ids];
+  saveState();
+  const c = document.getElementById('rider-day-count'); if (c) c.textContent = ids.size;
+  renderScratchPlan();
+}
+
+function copyRiderDay(dow) {
+  const src = [...((state.riderDays || {})[RIDER_DAY_KEYS[dow]] || [])];
+  if (!confirm(`Make every work day's available riders the same as ${DOW_NAMES[dow]} (${src.length})?\n\nThis replaces the other days' lists.`)) return;
+  WORK_DOWS.forEach(d => { state.riderDays[RIDER_DAY_KEYS[d]] = [...src]; });
+  saveState();
+  openRiderDays(dow);
+}
+
+function clearRiderDay(dow) {
+  if (!confirm(`Clear all available riders for ${DOW_NAMES[dow]}?`)) return;
+  state.riderDays[RIDER_DAY_KEYS[dow]] = [];
+  saveState();
+  openRiderDays(dow);
+}
+
+// Routes-to-cover editor for one date; also lists other upcoming days that have some.
+function openCoverRoutes(iso) {
+  const list = getCoverRoutes(iso);
+  const todayIso = toISODate(new Date());
+  const upcoming = Object.keys(state.coverRoutes || {}).filter(k => k >= todayIso && k !== iso && getCoverRoutes(k).length).sort();
+  const routeOpts = [...(state.routes || [])].sort((a, b) => a.localeCompare(b)).map(r => `<option value="${esc(r)}">${esc(r)}</option>`).join('');
+  const rows = list.length ? list.map((c, i) => `
+      <div style="display:flex;align-items:center;gap:0.5rem;padding:0.4rem 0;border-bottom:1px solid #f1f5f9;font-size:0.92rem;">
+        <span style="flex:1;"><strong>${esc(c.route)}</strong>${c.note ? ` <span style="color:var(--muted);">— ${esc(c.note)}</span>` : ''}</span>
+        <button class="btn btn-danger btn-sm" onclick="removeCoverRoute('${iso}', ${i})" title="Remove">✕</button>
+      </div>`).join('')
+    : '<div style="color:var(--muted);font-size:0.88rem;padding:0.5rem 0;">No routes to cover on this day yet.</div>';
+  planModalShell('cover-routes-modal', '🛣️ Routes to cover', 'Routes that need someone on a specific day.', `
+      <div style="padding:0.6rem 1.1rem 0;display:flex;gap:0.5rem;align-items:center;font-size:0.88rem;">
+        <span>Day:</span>
+        <input type="date" id="cover-date" value="${iso}" onchange="if (this.value) openCoverRoutes(this.value)" style="width:auto;font-size:0.88rem;padding:0.3rem 0.4rem;" />
+        <strong style="color:#155e75;">${esc(shortDateLabel(isoToDate(iso)))}</strong>
+      </div>
+      <div style="overflow-y:auto;padding:0.3rem 1.1rem;">${rows}
+        ${upcoming.length ? `<div style="margin-top:0.7rem;font-size:0.8rem;color:var(--muted);">Other days with routes to cover: ${upcoming.map(k => `<a href="#" onclick="openCoverRoutes('${k}');return false;" style="color:#0e7490;">${esc(shortDateLabel(isoToDate(k)))} (${getCoverRoutes(k).length})</a>`).join(' · ')}</div>` : ''}
+      </div>
+      <div style="padding:0.75rem 1.1rem;border-top:1px solid #e2e8f0;background:#f8fafc;">
+        <div style="font-size:0.85rem;font-weight:600;margin-bottom:0.4rem;">Add a route</div>
+        <div style="display:flex;gap:0.4rem;flex-wrap:wrap;align-items:center;">
+          <select id="cover-route" style="flex:1;min-width:150px;width:auto;font-size:0.88rem;padding:0.35rem;"><option value="">— pick route —</option>${routeOpts}</select>
+          <input type="text" id="cover-note" placeholder="Note (optional), e.g. Jake on vacation" style="flex:1;min-width:150px;width:auto;font-size:0.88rem;padding:0.35rem 0.5rem;" />
+          <button class="btn btn-primary btn-sm" onclick="addCoverRoute('${iso}')">+ Add</button>
+        </div>
+      </div>`);
+}
+
+function addCoverRoute(iso) {
+  const route = document.getElementById('cover-route').value;
+  const note = document.getElementById('cover-note').value.trim();
+  if (!route) { alert('Pick a route.'); return; }
+  if (!state.coverRoutes) state.coverRoutes = {};
+  const list = getCoverRoutes(iso);
+  if (list.some(c => c.route === route)) { alert(`${route} is already on the list for this day.`); return; }
+  list.push(note ? { route, note } : { route });
+  state.coverRoutes[iso] = list;
+  saveState();
+  openCoverRoutes(iso);
+}
+
+function removeCoverRoute(iso, i) {
+  const list = getCoverRoutes(iso);
+  const c = list[i];
+  if (!c || !confirm(`Remove ${c.route} from the routes to cover on ${shortDateLabel(isoToDate(iso))}?`)) return;
+  list.splice(i, 1);
+  if (list.length) state.coverRoutes[iso] = list; else delete state.coverRoutes[iso];
+  saveState();
+  openCoverRoutes(iso);
 }
 
 // ── Matching screen: see, add and remove remembered matches ──
@@ -3958,6 +4172,7 @@ function renderPairs() {
     logTa.value = state.changeLog || '';
   }
   updateAliasCount();
+  renderScratchPlan();
   const padTa = document.getElementById('scratch-pad');
   if (padTa && document.activeElement !== padTa && padTa.value !== (state.scratchPad || '')) {
     padTa.value = state.scratchPad || '';

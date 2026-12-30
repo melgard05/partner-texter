@@ -251,6 +251,58 @@ const check = (ok, msg) => { if (!ok) failures.push(msg); console.log((ok ? '  �
   check(stale === 0, 'a remembered match to someone no longer on the crew is ignored');
   await page.evaluate(() => { delete state.scratchAliases.ghost; });
 
+  console.log('Riders and routes to cover');
+  const tgt = await page.evaluate(() => { const t = getTargetRouteDay(); return { dow: t.dow, iso: toISODate(t.date), label: t.label }; });
+  await page.evaluate(() => { state.riderDays = {}; state.coverRoutes = {}; renderScratchPlan(); });
+  check(/None set for/.test(await page.textContent('#plan-riders')), 'riders line says none set at first');
+  await page.click('#scratch-plan button[onclick^="openRiderDays"]');
+  check(await page.isVisible('#rider-days-modal'), 'Edit opens the weekly riders screen');
+  check(await page.evaluate(d => document.querySelector(`#rider-days-modal button[data-dow="${d}"]`).style.fontWeight === '700', tgt.dow), 'it opens on the day being paired');
+  await page.check('#rider-days-modal .rider-cb[value="103"]');
+  await page.check('#rider-days-modal .rider-cb[value="117"]');
+  const key = await page.evaluate(d => RIDER_DAY_KEYS[d], tgt.dow);
+  check(await page.evaluate(k => JSON.stringify(state.riderDays[k].slice().sort()), key) === '[103,117]', 'ticking crew saves them for that weekday');
+  const otherDow = tgt.dow === 1 ? 2 : 1;
+  await page.click(`#rider-days-modal button[data-dow="${otherDow}"]`);
+  check(await page.evaluate(() => document.querySelectorAll('#rider-days-modal .rider-cb:checked').length) === 0, 'other days are separate');
+  await page.evaluate(() => { window._c = window.confirm; window.confirm = () => true; });
+  await page.click(`#rider-days-modal button[data-dow="${tgt.dow}"]`);
+  await page.click('#rider-days-modal button[onclick^="copyRiderDay"]');
+  check(await page.evaluate(() => [1,2,3,4,5].every(d => (state.riderDays[RIDER_DAY_KEYS[d]] || []).length === 2)), 'copy to all days fills every weekday');
+  await page.evaluate(() => { window.confirm = window._c; });
+  await page.click('#rider-days-modal button[onclick^="closePlanModal"]');
+  const ridersTxt = await page.textContent('#plan-riders');
+  check(/Dave Olson/.test(ridersTxt) && /Zed Extra/.test(ridersTxt), 'Scratch Pad lists the available riders');
+  check(await page.evaluate(() => { const next = new Date(getTargetRouteDay().date); next.setDate(next.getDate() + 7); return getRidersForDow(next.getDay()).length === 2; }), 'the list repeats the next week');
+
+  await page.click('#scratch-plan button[onclick^="openCoverRoutes"]');
+  check(await page.inputValue('#cover-date') === tgt.iso, 'routes-to-cover opens on the day being paired');
+  await page.selectOption('#cover-route', 'Becker Rec N SL');
+  await page.fill('#cover-note', 'Jake on vacation');
+  await page.click('#cover-routes-modal button[onclick^="addCoverRoute"]');
+  check(await page.evaluate(i => JSON.stringify(state.coverRoutes[i]), tgt.iso) === '[{"route":"Becker Rec N SL","note":"Jake on vacation"}]', 'adding a route to cover saves it with its note');
+  await page.fill('#cover-date', '2027-01-15');
+  await page.dispatchEvent('#cover-date', 'change');
+  check(/No routes to cover/.test(await page.textContent('#cover-routes-modal')), 'another date has its own list');
+  await page.click('#cover-routes-modal button[onclick^="closePlanModal"]');
+  check(/Becker Rec N SL — Jake on vacation/.test(await page.textContent('#plan-cover')), 'Scratch Pad lists the routes to cover');
+
+  await page.fill('#scratch-pad', 'Travis - Jeff');
+  await page.click('button[onclick="openScratchReview()"]');
+  const sumTxt = await page.textContent('#scratch-summary');
+  check(/riders not in your notes: Dave Olson, Zed Extra/.test(sumTxt), 'review points out available riders left out of the notes');
+  check(/Routes to cover with no one on them: Becker Rec N SL/.test(sumTxt), 'review points out uncovered routes');
+  await page.evaluate(() => closeScratchReview());
+  await page.evaluate(() => { state.pairs = { 103: 117 }; state.pairData = { 103: { route: 'Becker Rec N SL' } }; renderScratchPlan(); });
+  check((await page.$$eval('#plan-riders span', els => els.filter(e => e.textContent.startsWith('✓')).length)) === 2, 'riders already on a card get a check mark');
+  check((await page.textContent('#plan-cover')).startsWith('✓'), 'a covered route gets a check mark');
+  await page.evaluate(() => { window._c = window.confirm; window.confirm = () => true; });
+  await page.evaluate(i => openCoverRoutes(i), tgt.iso);
+  await page.click('#cover-routes-modal button[onclick^="removeCoverRoute"]');
+  await page.evaluate(() => { window.confirm = window._c; });
+  check(await page.evaluate(i => !state.coverRoutes[i], tgt.iso), 'removing a route to cover works');
+  await page.evaluate(() => { closePlanModal('cover-routes-modal'); state.pairs = {}; state.pairData = {}; state.riderDays = {}; renderScratchPlan(); });
+
   console.log('Change requests');
   await page.evaluate(() => toggleChangeRequests(true));
   check(await page.isVisible('#cr-body'), 'Request a change panel opens');
