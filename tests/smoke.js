@@ -111,6 +111,44 @@ const check = (ok, msg) => { if (!ok) failures.push(msg); console.log((ok ? '  �
   r = await resetCase('notes', [false]);
   check(r.asked === 1 && r.pairsLeft === 2 && r.log === 'notes', 'cancelling the reset changes nothing');
 
+  console.log('Change log date headings');
+  const H = await page.evaluate(() => getChangeLogHeading());
+  check(await page.evaluate(() => getChangeLogHeading(new Date('2026-12-29T18:00:00-06:00'))) === '── Tue, Dec 29 ──', 'heading reads like "── Tue, Dec 29 ──"');
+  check(await page.evaluate(() => getChangeLogHeading(new Date('2026-12-30T03:30:00Z'))) === '── Tue, Dec 29 ──', 'heading uses Central time (9:30 PM Tuesday is still Tuesday)');
+  const setLog = (text) => page.evaluate((text) => {
+    state.changeLog = text; const ta = document.getElementById('change-log');
+    ta.value = text; ta.focus(); ta.setSelectionRange(text.length, text.length); changeLogPrev = text;
+  }, text);
+  const logValue = () => page.evaluate(() => document.getElementById('change-log').value);
+
+  await setLog('');
+  await page.keyboard.type('Shawn called in');
+  check(await logValue() === H + '\nShawn called in', 'typing the first note of the day adds the date above it');
+  await page.keyboard.press('Enter'); await page.keyboard.type('Travis covered');
+  check(await logValue() === H + '\nShawn called in\nTravis covered', 'a second note the same day does not add another date');
+  check(await page.evaluate(() => state.changeLog) === H + '\nShawn called in\nTravis covered', 'the change log with its date is saved');
+
+  await setLog('4:30 PM — old note');
+  await page.keyboard.press('Enter'); await page.keyboard.type('new note');
+  check(await logValue() === '4:30 PM — old note\n' + H + '\nnew note', 'new note below an older one: date goes between them, old note untouched');
+
+  await setLog('4:30 PM — old note');
+  await page.keyboard.type(' (fixed)');
+  check(await logValue() === '4:30 PM — old note (fixed)', 'adding words to the end of an older note does not add a date');
+
+  await setLog('── Mon, Dec 28 ──\nold');
+  await page.evaluate(() => addChangeLogTimestamp());
+  const ts1 = await logValue();
+  check(ts1.startsWith('── Mon, Dec 28 ──\nold\n' + H + '\n') && / — $/.test(ts1), 'Timestamp on a new day adds the date above the time');
+  await page.keyboard.type('note'); await page.evaluate(() => addChangeLogTimestamp());
+  const ts2 = await logValue();
+  check(ts2.split('\n').filter(l => l === H).length === 1, 'a second Timestamp the same day adds only the time');
+
+  await setLog('7:00 AM — x');
+  await page.keyboard.press('Backspace');
+  check(await logValue() === '7:00 AM — ', 'deleting text never adds a date');
+  await page.evaluate(() => { state.changeLog = ''; document.getElementById('change-log').value = ''; changeLogPrev = ''; });
+
   console.log('Change requests');
   await page.evaluate(() => toggleChangeRequests(true));
   check(await page.isVisible('#cr-body'), 'Request a change panel opens');
@@ -144,7 +182,8 @@ const check = (ok, msg) => { if (!ok) failures.push(msg); console.log((ok ? '  �
   await page.evaluate(() => maybeShowWhatsNew());
   check(await page.isVisible('#whats-new-modal'), 'popup appears on first load of a build');
   const shownBuilds = await page.locator('#whats-new-modal code').allTextContents();
-  check(shownBuilds.length >= 2, `popup shows today's earlier builds too (${shownBuilds.join(', ')})`);
+  const expectedShown = await page.evaluate(() => getUnseenChangelog(null).map(e => e.build));
+  check(JSON.stringify(shownBuilds) === JSON.stringify(expectedShown), `popup shows the last week of builds (${shownBuilds.join(', ')})`);
   await page.evaluate(() => closeWhatsNew());
   await page.evaluate(() => maybeShowWhatsNew());
   check(!(await page.isVisible('#whats-new-modal')), 'popup does not reappear after it was closed');

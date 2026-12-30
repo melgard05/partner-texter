@@ -386,10 +386,10 @@
           </div>
         </div>
         <textarea id="change-log" rows="3" placeholder="Note what changed today — e.g.&#10;7:15 AM — Shawn called in sick&#10;7:20 AM — Travis replaced Shawn with Alice on Route Becker Rec N&#10;8:00 AM — Added extra pickup for Perham Rec S"
-                  oninput="onChangeLogInput()"
+                  oninput="onChangeLogInput(event)" onfocus="changeLogPrev = this.value"
                   style="width:100%;font-size:0.88rem;padding:0.45rem;border:1px solid #fde047;border-radius:4px;resize:vertical;background:#fffbeb;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;"></textarea>
         <div style="font-size:0.72rem;color:#854d0e;margin-top:0.3rem;opacity:0.85;">
-          💡 Auto-saves as you type. Included in every history snapshot so you can see what notes were current at each save.
+          💡 Auto-saves as you type. Today's date is added above the first note of each day. Included in every history snapshot.
         </div>
       </div>
       <div class="route-filter-bar">
@@ -809,7 +809,7 @@ const DB_PATH = 'partnerTexter';
 // it publishes the new build string. Older sessions listening to the
 // same path will then show an "Update available" banner.
 // ═══════════════════════════════════════════════════════════════
-const BUILD = 'v2026.12.08-1';
+const BUILD = 'v2026.12.29-1';
 const BUILD_DB_PATH = DB_PATH + '/currentBuild';
 
 // ═══════════════════════════════════════════════════════════════
@@ -819,6 +819,9 @@ const BUILD_DB_PATH = DB_PATH + '/currentBuild';
 // which marks those requests "Done" in the Request-a-change list.
 // ═══════════════════════════════════════════════════════════════
 const CHANGELOG = [
+  { build: 'v2026.12.29-1', date: '2026-12-29', req: ['r94f7xz'], items: [
+    'The Change Log now adds a date line (like "── Tue, Dec 29 ──") above the first note written each day, whether you type it or tap ⏱ Timestamp. Later notes that day go under the same date. Notes already in the log stay as they are.',
+  ]},
   { build: 'v2026.12.08-1', date: '2026-12-08', req: ['rf9x7df'], items: [
     'Reset Pairings now asks whether to clear the Change Log too, when it has notes in it. OK clears the notes, Cancel keeps them.',
   ]},
@@ -1549,10 +1552,43 @@ function isRouteOnDay(routeName, dow) {
 // CHANGE LOG — persistent notes on the Pairs tab for logging what changed today
 // ═══════════════════════════════════════════════════════════════
 let changeLogSaveTimer = null;
+let changeLogPrev = null;   // log text before the current edit, to tell typing from deleting
 
-function onChangeLogInput() {
+// Date heading for the Change Log — the actual calendar day in Central time
+// (not the next work day), e.g. "── Tue, Dec 29 ──".
+function getChangeLogHeading(now) {
+  const d = (now || new Date()).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'America/Chicago' });
+  return '── ' + d + ' ──';
+}
+
+function logHasHeading(text, heading) {
+  return (text || '').split('\n').some(l => l.trim() === heading);
+}
+
+// When someone starts a new note (types on an empty line, or pastes onto one)
+// and today's heading isn't in the log yet, put the heading on its own line above it.
+// Adding words to the end of an earlier note doesn't count as a new note.
+function addHeadingIfStartingNote(ta, before) {
+  const v = ta.value;
+  if (before == null || v.length <= before.length) return;
+  const heading = getChangeLogHeading();
+  if (logHasHeading(v, heading)) return;
+  const caret = ta.selectionStart ?? v.length;
+  const insStart = Math.max(0, caret - (v.length - before.length));
+  const inserted = v.slice(insStart, caret);
+  if (!inserted.trim()) return;                    // a line break or spaces: wait for real text
+  const lineStart = v.lastIndexOf('\n', insStart - 1) + 1;
+  if (v.slice(lineStart, insStart).trim()) return; // continuing an existing note
+  const add = heading + '\n';
+  ta.value = v.slice(0, lineStart) + add + v.slice(lineStart);
+  ta.setSelectionRange(caret + add.length, caret + add.length);
+}
+
+function onChangeLogInput(e) {
   const ta = document.getElementById('change-log');
   if (!ta) return;
+  if (e) addHeadingIfStartingNote(ta, changeLogPrev);
+  changeLogPrev = ta.value;
   state.changeLog = ta.value;
   const saved = document.getElementById('change-log-saved');
   if (saved) saved.textContent = 'typing…';
@@ -1571,9 +1607,12 @@ function addChangeLogTimestamp() {
   const ta = document.getElementById('change-log');
   if (!ta) return;
   const now = new Date();
-  const stamp = now.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) + ' — ';
-  // Insert at caret if possible, otherwise append to a new line at the end
   const cur = ta.value;
+  // First note of the day gets the date heading above it
+  const heading = getChangeLogHeading(now);
+  const stamp = (logHasHeading(cur, heading) ? '' : heading + '\n')
+              + now.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) + ' — ';
+  // Insert at caret if possible, otherwise append to a new line at the end
   if (document.activeElement === ta) {
     const start = ta.selectionStart ?? cur.length;
     const end   = ta.selectionEnd ?? cur.length;
@@ -1593,6 +1632,7 @@ function clearChangeLog() {
   if (!(state.changeLog || '').trim()) return;
   if (!confirm('Clear the change log?\n\nThis will erase any notes you\'ve typed today.')) return;
   state.changeLog = '';
+  changeLogPrev = '';
   const ta = document.getElementById('change-log');
   if (ta) ta.value = '';
   saveState();
