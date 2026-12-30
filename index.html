@@ -381,6 +381,7 @@
           <strong style="font-size:0.9rem;color:#155e75;">📝 Scratch Pad</strong>
           <div style="display:flex;gap:0.3rem;align-items:center;">
             <span id="scratch-saved" style="font-size:0.72rem;color:#155e75;opacity:0.75;"></span>
+            <button class="btn btn-outline btn-sm" onclick="openScratchMatching()" title="See, add or remove remembered matches" style="font-size:0.75rem;padding:0.2rem 0.5rem;">🧠 Matching<span id="scratch-alias-count"></span></button>
             <button class="btn btn-primary btn-sm" onclick="openScratchReview()" style="font-size:0.8rem;padding:0.25rem 0.7rem;">✨ Convert to Pairs</button>
             <button class="btn btn-outline btn-sm" onclick="clearScratchPad()" title="Clear the scratch pad" style="font-size:0.75rem;padding:0.2rem 0.5rem;color:var(--danger);border-color:var(--danger);">✕ Clear</button>
           </div>
@@ -827,7 +828,7 @@ const DB_PATH = 'partnerTexter';
 // it publishes the new build string. Older sessions listening to the
 // same path will then show an "Update available" banner.
 // ═══════════════════════════════════════════════════════════════
-const BUILD = 'v2026.12.30-1';
+const BUILD = 'v2026.12.30-2';
 const BUILD_DB_PATH = DB_PATH + '/currentBuild';
 
 // ═══════════════════════════════════════════════════════════════
@@ -837,6 +838,10 @@ const BUILD_DB_PATH = DB_PATH + '/currentBuild';
 // which marks those requests "Done" in the Request-a-change list.
 // ═══════════════════════════════════════════════════════════════
 const CHANGELOG = [
+  { build: 'v2026.12.30-2', date: '2026-12-30', req: [], items: [
+    'The Scratch Pad now remembers your answers. When the review window asks which person or route you meant, or you fix a match, tick "🧠 Remember" and next time it gets it right on its own.',
+    'New 🧠 Matching button on the Scratch Pad: see everything it remembers, add your own shorthand (like "BN" for a route or a nickname for a crew member), or remove one.',
+  ]},
   { build: 'v2026.12.30-1', date: '2026-12-30', req: ['ra9temt'], items: [
     'New 📝 Scratch Pad on the Pairs tab. Type the day\'s plan like a notepad, one line per crew (for example "Travis - Jeff N", "Blake - Becker N route - Lucy" or "James Sr - RO"), then tap ✨ Convert to Pairs. "RO" means Roll Off.',
     'A review window shows what it understood before anything changes: pairs, alone, routes and trucks. Anything it isn\'t sure about is highlighted for you to pick. Apply sets the pairs and leaves anyone not in your notes unpaired. It never sends texts.',
@@ -1297,6 +1302,7 @@ function migrateState(s) {
   if (!s.routeDays)        s.routeDays        = {};  // { routeName: [0..6] }  0=Sun..6=Sat; empty = every day
   if (typeof s.changeLog !== 'string') s.changeLog = '';
   if (typeof s.scratchPad !== 'string') s.scratchPad = '';
+  if (!s.scratchAliases || typeof s.scratchAliases !== 'object' || Array.isArray(s.scratchAliases)) s.scratchAliases = {};
   if (Array.isArray(s.people)) s.people.forEach(p => { if (!('route' in p)) p.route = ''; });
   if (!s._v || s._v < 3) {
     if (s.template && !s.template.includes('{pairNote}')) {
@@ -1715,6 +1721,29 @@ function normWords(str) {
   return (str || '').toLowerCase().replace(/[.,'’()#:]/g, ' ').split(/\s+/).filter(Boolean);
 }
 
+// ── Remembered matches ("jim" → James Jr, "bn" → Becker Rec N SL) ──
+// Saved in state.scratchAliases (shared through Firebase) as
+// { "<key>": { kind: 'crew' | 'route' | 'truck', value: <person id or name> } }.
+function aliasKey(text) {
+  return normWords(text).filter(w => !ROUTE_FILLER.has(w)).join(' ').replace(/[$\[\]\/]/g, '').trim();
+}
+
+// The remembered match for a piece of a line, if it still points at something that exists.
+function lookupAlias(text) {
+  const a = (state.scratchAliases || {})[aliasKey(text)];
+  if (!a) return null;
+  if (a.kind === 'crew') { const p = (state.people || []).find(x => x.id === a.value); return p ? { kind: 'crew', value: p.id } : null; }
+  if (a.kind === 'route') return (state.routes || []).includes(a.value) ? a : null;
+  if (a.kind === 'truck') return (state.trucks || []).includes(a.value) ? a : null;
+  return null;
+}
+
+function aliasTargetLabel(a) {
+  if (!a) return '';
+  if (a.kind === 'crew') { const p = (state.people || []).find(x => x.id === a.value); return p ? p.name : '(person removed)'; }
+  return ((a.kind === 'route' ? state.routes : state.trucks) || []).includes(a.value) ? a.value : a.value + ' (removed)';
+}
+
 // Crew members matching a piece of a line, e.g. "jeff n", "Jim jr", "Tony".
 // Returns the best-scoring people (one = a match, several = ask, none = not a name).
 function matchCrew(text) {
@@ -1780,6 +1809,12 @@ function parseScratchLine(raw) {
   const week = getCurrentWeekMonday();
   const res = { raw, crew: [], routes: null, trucks: null, notes: [], alone: false };
   parts.forEach(part => {
+    const mem = lookupAlias(part);
+    if (mem) {
+      if (mem.kind === 'crew') { res.crew.push({ text: part, matches: [mem.value], remembered: true }); return; }
+      if (mem.kind === 'route' && !res.routes) { res.routes = { text: part, matches: [mem.value], remembered: true }; return; }
+      if (mem.kind === 'truck' && !res.trucks) { res.trucks = { text: part, matches: [mem.value], remembered: true }; return; }
+    }
     if (ALONE_WORDS.test(part)) { res.alone = true; return; }
     // "RO" (and "roll off", "roll-off") means Roll Off. Use a Roll Off route or truck if one
     // exists; otherwise keep it as the note "Roll Off". Checked before names so "RO" is never a person.
@@ -1849,8 +1884,13 @@ function openScratchReview() {
     if (r.routes && r.routes.matches.length > 1) flags.push(`"${r.routes.text}" matches several routes — pick one.`);
     if (r.trucks && r.trucks.matches.length > 1) flags.push(`"${r.trucks.text}" matches several trucks — pick one.`);
     if (r.notes.length) flags.push(`Kept as a note: ${r.notes.map(n => '"' + n + '"').join(', ')}.`);
+    const remembered = [a, b, r.routes, r.trucks].filter(x => x && x.remembered).map(x => '"' + x.text + '"');
+    const src = (x) => esc(x ? x.text : '');
     return `
-      <div class="scratch-row" data-row="${i}" style="border:1px solid #e2e8f0;border-radius:6px;padding:0.5rem 0.6rem;margin-bottom:0.45rem;${noCrew ? 'opacity:0.6;' : ''}">
+      <div class="scratch-row" data-row="${i}"
+           data-src-a="${src(a)}" data-src-b="${src(b)}" data-src-route="${src(r.routes)}" data-src-truck="${src(r.trucks)}"
+           data-init-a="${esc(String(aId))}" data-init-b="${esc(String(b ? bId : ''))}" data-init-route="${esc(route)}" data-init-truck="${esc(r.trucks && r.trucks.matches.length === 1 ? r.trucks.matches[0] : '')}"
+           style="border:1px solid #e2e8f0;border-radius:6px;padding:0.5rem 0.6rem;margin-bottom:0.45rem;${noCrew ? 'opacity:0.6;' : ''}">
         <div style="display:flex;justify-content:space-between;gap:0.5rem;align-items:baseline;margin-bottom:0.35rem;">
           <code style="font-size:0.82rem;color:#475569;white-space:pre-wrap;">${esc(r.raw.trim())}</code>
           <label style="font-size:0.75rem;color:var(--muted);white-space:nowrap;cursor:pointer;">
@@ -1864,10 +1904,17 @@ function openScratchReview() {
         </div>
         <div style="display:flex;gap:0.35rem;flex-wrap:wrap;margin-top:0.35rem;">
           <select data-f="route" onchange="updateScratchReview()" style="${sel}flex:1;min-width:130px;${r.routes && r.routes.matches.length > 1 ? warnStyle : ''}">${listOpts(routes, route, '— no route —')}</select>
-          <select data-f="truck" style="${sel}flex:0 1 auto;min-width:110px;${r.trucks && r.trucks.matches.length > 1 ? warnStyle : ''}">${listOpts(trucks, truck, '— no truck —')}</select>
+          <select data-f="truck" onchange="updateScratchReview()" style="${sel}flex:0 1 auto;min-width:110px;${r.trucks && r.trucks.matches.length > 1 ? warnStyle : ''}">${listOpts(trucks, truck, '— no truck —')}</select>
           <input data-f="note" type="text" value="${esc(r.notes.join(' · '))}" placeholder="Note / assignment…" style="${sel}flex:1;min-width:120px;" />
         </div>
         ${flags.length ? `<div style="font-size:0.75rem;color:#92400e;margin-top:0.3rem;">${flags.map(esc).join('<br>')}</div>` : ''}
+        ${remembered.length ? `<div style="font-size:0.75rem;color:#0e7490;margin-top:0.3rem;">🧠 Remembered: ${esc(remembered.join(', '))}</div>` : ''}
+        <div class="scratch-remembers" style="margin-top:0.3rem;">
+          ${['a', 'b', 'route', 'truck'].map(f => `
+            <label class="scratch-remember" data-for="${f}" style="display:none;font-size:0.76rem;color:#0e7490;cursor:pointer;margin-right:0.8rem;">
+              <input type="checkbox" checked /> <span></span>
+            </label>`).join('')}
+        </div>
       </div>`;
   }).join('');
 
@@ -1911,11 +1958,42 @@ function readScratchRows() {
   return Array.from(document.querySelectorAll('#scratch-modal .scratch-row')).map(el => {
     const f = name => el.querySelector(`[data-f="${name}"]`);
     const toId = v => (v === ALONE || v === '') ? v : parseInt(v, 10);
+    const remember = [];
+    el.querySelectorAll('.scratch-remember').forEach(lbl => {
+      if (lbl.style.display === 'none' || !lbl.querySelector('input').checked) return;
+      const field = lbl.dataset.for;
+      const v = f(field).value;
+      const kind = (field === 'a' || field === 'b') ? 'crew' : field;
+      remember.push({ key: aliasKey(el.dataset['src' + field[0].toUpperCase() + field.slice(1)]), kind, value: kind === 'crew' ? parseInt(v, 10) : v });
+    });
     return {
       skip: f('skip').checked,
       a: toId(f('a').value), b: toId(f('b').value),
       route: f('route').value, truck: f('truck').value, note: f('note').value.trim(),
+      remember,
     };
+  });
+}
+
+// Show a "Remember" box under a pick when it answers a question or corrects the
+// matcher: the line had text for it and the pick differs from the first suggestion.
+function refreshRememberBoxes(el) {
+  ['a', 'b', 'route', 'truck'].forEach(field => {
+    const cap = field[0].toUpperCase() + field.slice(1);
+    const srcText = el.dataset['src' + cap];
+    const init = el.dataset['init' + cap];
+    const selEl = el.querySelector(`[data-f="${field}"]`);
+    const lbl = el.querySelector(`.scratch-remember[data-for="${field}"]`);
+    const v = selEl.value;
+    // Once a highlighted question is answered, drop the yellow highlight
+    if (v && v !== init && selEl.style.background) { selEl.style.background = ''; selEl.style.borderColor = ''; }
+    const isRealPick = v && v !== String(ALONE);
+    const show = !!(srcText && aliasKey(srcText) && isRealPick && v !== init);
+    lbl.style.display = show ? 'inline-block' : 'none';
+    if (show) {
+      const label = selEl.options[selEl.selectedIndex].text;
+      lbl.querySelector('span').textContent = `🧠 Remember "${srcText}" = ${label}`;
+    }
   });
 }
 
@@ -1944,7 +2022,7 @@ function checkScratchRows(rows) {
 
 function updateScratchReview() {
   const rows = readScratchRows();
-  document.querySelectorAll('#scratch-modal .scratch-row').forEach((el, i) => { el.style.opacity = rows[i].skip ? '0.6' : '1'; });
+  document.querySelectorAll('#scratch-modal .scratch-row').forEach((el, i) => { el.style.opacity = rows[i].skip ? '0.6' : '1'; refreshRememberBoxes(el); });
   const { errors, left } = checkScratchRows(rows);
   const pairs = rows.filter(r => !r.skip && r.a && r.b && r.b !== ALONE).length;
   const alone = rows.filter(r => !r.skip && r.a && r.b === ALONE).length;
@@ -1962,7 +2040,16 @@ function applyScratchReview() {
   const { errors, left } = checkScratchRows(rows);
   if (errors.length) { updateScratchReview(); return; }
   const pairs = {}, data = {};
-  let pairCount = 0, aloneCount = 0;
+  let pairCount = 0, aloneCount = 0, learned = 0;
+  if (!state.scratchAliases) state.scratchAliases = {};
+  rows.forEach(r => {
+    if (r.skip) return;
+    (r.remember || []).forEach(m => {
+      if (!m.key || !m.value || (m.kind === 'crew' && isNaN(m.value))) return;
+      state.scratchAliases[m.key] = { kind: m.kind, value: m.value };
+      learned++;
+    });
+  });
   rows.forEach(r => {
     if (r.skip || !r.a) return;
     const pd = { day: '', truck: r.truck, route: r.route, note: r.note };
@@ -1976,7 +2063,105 @@ function applyScratchReview() {
   renderPairs();
   renderPeopleTable();
   const st = document.getElementById('scratch-status');
-  if (st) st.innerHTML = `✅ Applied: ${pairCount} pair${pairCount !== 1 ? 's' : ''}, ${aloneCount} alone${left.length ? `, ${left.length} unpaired` : ''}. Check the cards, then Send or Save Revision.`;
+  if (st) st.innerHTML = `✅ Applied: ${pairCount} pair${pairCount !== 1 ? 's' : ''}, ${aloneCount} alone${left.length ? `, ${left.length} unpaired` : ''}.`
+    + (learned ? ` 🧠 Remembered ${learned} match${learned !== 1 ? 'es' : ''}.` : '') + ' Check the cards, then Send or Save Revision.';
+  updateAliasCount();
+}
+
+function updateAliasCount() {
+  const el = document.getElementById('scratch-alias-count');
+  const n = Object.keys(state.scratchAliases || {}).length;
+  if (el) el.textContent = n ? ` (${n})` : '';
+}
+
+// ── Matching screen: see, add and remove remembered matches ──
+function openScratchMatching() {
+  let modal = document.getElementById('scratch-matching-modal');
+  if (!modal) {
+    modal = document.createElement('div');
+    modal.id = 'scratch-matching-modal';
+    modal.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.5);display:flex;align-items:center;justify-content:center;z-index:9999;padding:1rem;';
+    modal.onclick = (e) => { if (e.target === modal) closeScratchMatching(); };
+    document.body.appendChild(modal);
+  }
+  const aliases = state.scratchAliases || {};
+  const keys = Object.keys(aliases).sort((x, y) => x.localeCompare(y));
+  const kindLabel = { crew: 'crew member', route: 'route', truck: 'truck' };
+  const list = keys.length ? keys.map(k => `
+      <div style="display:flex;align-items:center;gap:0.5rem;padding:0.4rem 0;border-bottom:1px solid #f1f5f9;font-size:0.9rem;">
+        <code style="background:#ecfeff;padding:0.1rem 0.4rem;border-radius:3px;">${esc(k)}</code>
+        <span style="color:#6366f1;">→</span>
+        <span style="flex:1;">${esc(aliasTargetLabel(aliases[k]))} <span style="color:var(--muted);font-size:0.78rem;">· ${esc(kindLabel[aliases[k].kind] || aliases[k].kind)}</span></span>
+        <button class="btn btn-danger btn-sm" data-key="${esc(k)}" onclick="removeScratchAlias(this.dataset.key)" title="Forget this match">✕</button>
+      </div>`).join('')
+    : '<div style="color:var(--muted);font-size:0.88rem;padding:0.5rem 0;">Nothing remembered yet. Answers you give in the review window show up here, or add your own shorthand below.</div>';
+  modal.innerHTML = `
+    <div style="background:#fff;border-radius:10px;max-width:560px;width:100%;max-height:88vh;display:flex;flex-direction:column;box-shadow:0 10px 40px rgba(0,0,0,0.3);overflow:hidden;">
+      <div style="background:#155e75;color:#fff;padding:0.85rem 1.1rem;display:flex;align-items:center;justify-content:space-between;">
+        <div>
+          <div style="font-size:1.1rem;font-weight:700;">🧠 Remembered matches</div>
+          <div style="font-size:0.78rem;opacity:0.9;">What the Scratch Pad reads a word or nickname as. Used before its own guessing.</div>
+        </div>
+        <button onclick="closeScratchMatching()" style="background:rgba(255,255,255,0.15);border:none;color:#fff;font-size:1.1rem;width:2rem;height:2rem;border-radius:4px;cursor:pointer;">✕</button>
+      </div>
+      <div style="overflow-y:auto;padding:0.6rem 1.1rem;">${list}</div>
+      <div style="padding:0.75rem 1.1rem;border-top:1px solid #e2e8f0;background:#f8fafc;">
+        <div style="font-size:0.85rem;font-weight:600;margin-bottom:0.4rem;">Add a match</div>
+        <div style="display:flex;gap:0.4rem;flex-wrap:wrap;align-items:center;">
+          <input type="text" id="alias-text" placeholder='When I write… (e.g. "BN" or "Wes")' style="flex:1 1 100%;width:100%;font-size:0.88rem;padding:0.35rem 0.5rem;" />
+          <select id="alias-kind" onchange="fillAliasTargets()" style="width:auto;font-size:0.88rem;padding:0.35rem;">
+            <option value="crew">Crew member</option><option value="route">Route</option><option value="truck">Truck</option>
+          </select>
+          <select id="alias-target" style="flex:1;min-width:150px;width:auto;font-size:0.88rem;padding:0.35rem;"></select>
+          <button class="btn btn-primary btn-sm" onclick="addScratchAlias()">+ Add</button>
+        </div>
+      </div>
+    </div>`;
+  fillAliasTargets();
+  modal.style.display = 'flex';
+}
+
+function fillAliasTargets() {
+  const kind = document.getElementById('alias-kind').value;
+  const target = document.getElementById('alias-target');
+  if (kind === 'crew') {
+    target.innerHTML = '<option value="">— pick crew member —</option>' + getSortedPeople(state.people || []).map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
+  } else {
+    const list = [...((kind === 'route' ? state.routes : state.trucks) || [])].sort((a, b) => a.localeCompare(b));
+    target.innerHTML = `<option value="">— pick ${kind} —</option>` + list.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+  }
+}
+
+function addScratchAlias() {
+  const text = document.getElementById('alias-text').value;
+  const kind = document.getElementById('alias-kind').value;
+  const raw = document.getElementById('alias-target').value;
+  const key = aliasKey(text);
+  if (!key) { alert('Type the word or nickname you write in your notes.'); return; }
+  if (!raw) { alert('Pick what it should mean.'); return; }
+  const value = kind === 'crew' ? parseInt(raw, 10) : raw;
+  if (!state.scratchAliases) state.scratchAliases = {};
+  const existing = state.scratchAliases[key];
+  if (existing && !confirm(`"${key}" already means ${aliasTargetLabel(existing)}.\n\nReplace it?`)) return;
+  state.scratchAliases[key] = { kind, value };
+  saveState();
+  updateAliasCount();
+  openScratchMatching();
+}
+
+function removeScratchAlias(key) {
+  const a = (state.scratchAliases || {})[key];
+  if (!a) return;
+  if (!confirm(`Forget that "${key}" means ${aliasTargetLabel(a)}?`)) return;
+  delete state.scratchAliases[key];
+  saveState();
+  updateAliasCount();
+  openScratchMatching();
+}
+
+function closeScratchMatching() {
+  const m = document.getElementById('scratch-matching-modal');
+  if (m) m.style.display = 'none';
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -3772,6 +3957,7 @@ function renderPairs() {
   if (logTa && document.activeElement !== logTa && logTa.value !== (state.changeLog || '')) {
     logTa.value = state.changeLog || '';
   }
+  updateAliasCount();
   const padTa = document.getElementById('scratch-pad');
   if (padTa && document.activeElement !== padTa && padTa.value !== (state.scratchPad || '')) {
     padTa.value = state.scratchPad || '';

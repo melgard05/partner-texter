@@ -205,6 +205,52 @@ const check = (ok, msg) => { if (!ok) failures.push(msg); console.log((ok ? '  â
   check(await page.isChecked('#scratch-modal .scratch-row[data-row="0"] [data-f="skip"]'), 'a heading line with no crew names is skipped');
   await page.evaluate(() => closeScratchReview());
 
+  console.log('Remembered matches');
+  const row0 = '#scratch-modal .scratch-row[data-row="0"]';
+  await page.evaluate(() => { state.scratchAliases = {}; });
+  await page.fill('#scratch-pad', 'Jim - Ryan');
+  await page.click('button[onclick="openScratchReview()"]');
+  check(!(await page.isVisible(row0 + ' .scratch-remember[data-for="a"]')), 'no Remember box before you answer');
+  await page.selectOption(row0 + ' [data-f="a"]', '110');
+  const remLbl = row0 + ' .scratch-remember[data-for="a"]';
+  check(await page.isVisible(remLbl) && /Remember "Jim" = James Jr Peterson/.test(await page.textContent(remLbl)), 'answering "which Jim" offers to remember it');
+  check(await page.isChecked(remLbl + ' input'), 'Remember is ticked by default');
+  await page.click('#scratch-apply');
+  check(await page.evaluate(() => JSON.stringify(state.scratchAliases.jim)) === '{"kind":"crew","value":110}', 'Apply saves "jim" = James Jr');
+  check(/Remembered 1 match/.test(await page.textContent('#scratch-status')), 'status says the match was remembered');
+  const again = await page.evaluate(() => { const r = parseScratchLine('Jim - Ryan'); return { m: r.crew[0].matches, rem: !!r.crew[0].remembered }; });
+  check(JSON.stringify(again.m) === '[110]' && again.rem, 'next time "Jim" goes straight to James Jr');
+  await page.click('button[onclick="openScratchReview()"]');
+  check(/Remembered: "Jim"/.test(await page.textContent(row0)), 'review window shows it used a remembered match');
+  await page.evaluate(() => closeScratchReview());
+
+  await page.fill('#scratch-pad', 'Jake - Shawn');
+  await page.click('button[onclick="openScratchReview()"]');
+  await page.selectOption(row0 + ' [data-f="b"]', '117');
+  check(await page.isVisible(row0 + ' .scratch-remember[data-for="b"]'), 'correcting a match also offers Remember');
+  await page.uncheck(row0 + ' .scratch-remember[data-for="b"] input');
+  await page.click('#scratch-apply');
+  check(await page.evaluate(() => !state.scratchAliases.shawn && state.pairs[114] === 117), 'unticking Remember applies the fix once without remembering it');
+
+  await page.click('button[onclick="openScratchMatching()"]');
+  check(await page.isVisible('#scratch-matching-modal') && /jim/.test(await page.textContent('#scratch-matching-modal')), 'Matching screen lists remembered matches');
+  await page.fill('#alias-text', 'BN');
+  await page.selectOption('#alias-kind', 'route');
+  await page.selectOption('#alias-target', 'Becker Rec N SL');
+  await page.click('#scratch-matching-modal button[onclick="addScratchAlias()"]');
+  check(await page.evaluate(() => JSON.stringify(state.scratchAliases.bn)) === '{"kind":"route","value":"Becker Rec N SL"}', 'adding "BN" = Becker Rec N SL on the Matching screen saves it');
+  const bn = await page.evaluate(() => { const r = parseScratchLine('Blake - BN - Lucy'); return { route: r.routes && r.routes.matches, crew: r.crew.length }; });
+  check(JSON.stringify(bn.route) === '["Becker Rec N SL"]' && bn.crew === 2, '"Blake - BN - Lucy" now reads BN as the route');
+  await page.evaluate(() => { window._c = window.confirm; window.confirm = () => true; });
+  await page.click('#scratch-matching-modal button[data-key="bn"]');
+  await page.evaluate(() => { window.confirm = window._c; });
+  check(await page.evaluate(() => !state.scratchAliases.bn), 'removing a match on the Matching screen forgets it');
+  check(/\(1\)/.test(await page.textContent('#scratch-alias-count')), 'Matching button shows how many are remembered');
+  await page.evaluate(() => closeScratchMatching());
+  const stale = await page.evaluate(() => { state.scratchAliases.ghost = { kind: 'crew', value: 99999 }; const r = parseScratchLine('ghost'); return r.crew.length; });
+  check(stale === 0, 'a remembered match to someone no longer on the crew is ignored');
+  await page.evaluate(() => { delete state.scratchAliases.ghost; });
+
   console.log('Change requests');
   await page.evaluate(() => toggleChangeRequests(true));
   check(await page.isVisible('#cr-body'), 'Request a change panel opens');
