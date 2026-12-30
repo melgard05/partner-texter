@@ -351,6 +351,16 @@ const check = (ok, msg) => { if (!ok) failures.push(msg); console.log((ok ? '  â
   check(await page.evaluate(() => !document.getElementById('scratch-box').classList.contains('scratch-full')), 'applying pairs closes full screen');
   await page.evaluate(() => { state.pairs = {}; state.pairData = {}; });
 
+  console.log('One-time clear of Change Log and Scratch Pad');
+  const cl = await page.evaluate(() => {
+    const old = migrateState({ _v: 6, people: [], routes: [], trucks: [], pairs: {}, changeLog: 'old note', scratchPad: 'Travis - Jeff' });
+    const keep = migrateState({ ...JSON.parse(JSON.stringify(state)), _v: 7, changeLog: 'new note', scratchPad: 'Blake - Lucy' });
+    return { a: old.changeLog, b: old.scratchPad, v: old._v, c: keep.changeLog, d: keep.scratchPad };
+  });
+  check(cl.a === '' && cl.b === '' && cl.v === 7, 'older saved data gets both boxes emptied once');
+  check(cl.c === 'new note' && cl.d === 'Blake - Lucy', 'notes written after the clear are kept');
+  check(await page.evaluate(() => !document.getElementById('scratch-pad').placeholder && !document.getElementById('change-log').placeholder), 'no example text in either box');
+
   console.log('Change requests');
   await page.evaluate(() => toggleChangeRequests(true));
   check(await page.isVisible('#cr-body'), 'Request a change panel opens');
